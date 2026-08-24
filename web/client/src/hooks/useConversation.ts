@@ -1,0 +1,203 @@
+/**
+ * 会话主 hook：串联控制通道、媒体通道、采集与播放。
+ *
+ * 所有媒体对象放在 ref 而非 state —— 它们是命令式资源，
+ * 放进 state 会触发无谓重渲染，且 React 严格模式下的双调用会造成资源泄漏。
+ */
+import { useCallback, useEffect, useRef } from 'react'
+import {
+  ControlChannel,
+  FrameType,
+  WsTransport,
+  type MediaFrame,
+  type ServerMessage,
+} from '@dh/shared'
+import { AudioCapture } from '@/media/AudioCapture'
+import { AudioPlayer } from '@/media/AudioPlayer'
+import { SyncClock } from '@/media/SyncClock'
+import { VideoRenderer } from '@/media/VideoRenderer'
+import { useSession } from '@/store/session'
+
+const ORIGIN = location.origin.replace(/^http/, 'ws')
+
+export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
+  const control = useRef<ControlChannel | null>(null)
+  const transport = useRef<WsTransport | null>(null)
+  const capture = useRef<AudioCapture | null>(null)
+  const player = useRef<AudioPlayer | null>(null)
+  const renderer = useRef<VideoRenderer | null>(null)
+  const clock = useRef<SyncClock | null>(null)
+  const audioCtx = useRef<AudioContext | null>(null)
+
+  const store = useSession
+
+  const handleFrame = useCallback((frame: MediaFrame) => {
+    switch (frame.type) {
+      case FrameType.AUDIO:
+        player.current?.enqueue(frame.payload, frame.ptsUs)
+        break
+      case FrameType.VIDEO_CONFIG:
+        renderer.current?.configure(frame.payload)
+        break
+      case FrameType.VIDEO_KEY:
+      case FrameType.VIDEO_DELTA:
+        renderer.current?.decode(
+          frame.payload,
+          frame.ptsUs,
+          frame.type === FrameType.VIDEO_KEY,
+        )
+        break
+    }
+  }, [])
+
+  const handleControl = useCallback((msg: ServerMessage) => {
+    const s = store.getState()
+    switch (msg.type) {
+      case 'session.ready':
+        s.setSession(msg.sessionId)
+        break
+      case 'state':
+        s.setState(msg.value)
+        break
+      case 'asr.partial':
+        s.setPartial(msg.text)
+        break
+      case 'asr.final':
+        s.setPartial('')
+        break
+      case 'llm.delta':
+        s.appendReply(msg.text)
+        break
+      case 'speak.start':
+        s.startUtterance(msg.utteranceId)
+        break
+      case 'speak.stop':
+        // 无论正常结束还是被打断，都要停掉在途媒体
+        player.current?.stopAll()
+        renderer.current?.reset()
+        s.endUtterance()
+        break
+      case 'error':
+        s.setError(`${msg.code}: ${msg.msg}`)
+        break
+    }
+  }, [store])
+
+  const start = useCallback(async () => {
+    const s = store.getState()
+    s.setError(null)
+
+    if (!VideoRenderer.isSupported) {
+      s.setError('浏览器不支持 WebCodecs，请使用 Chrome/Edge 94 以上版本')
+      return
+    }
+
+    try {
+      // 1. 控制通道，拿到 sessionId
+      const ctrl = new ControlChannel(`${ORIGIN}/ws/control`)
+      ctrl.on(handleControl)
+      await ctrl.connect()
+      control.current = ctrl
+
+      const sid = await waitFor(() => store.getState().sessionId, 3000)
+      if (!sid) throw new Error('未能获取会话 ID')
+
+      // 2. 播放与渲染
+      const ctx = new AudioContext()
+      audioCtx.current = ctx
+      const sync = new SyncClock(ctx)
+      clock.current = sync
+      player.current = new AudioPlayer(ctx, sync, {
+        sampleRate: 24000,
+        jitterMs: 100,
+        onProgress: () => {
+          const st = store.getState()
+          if (st.utteranceId) {
+            // 播放进度回报，服务端据此确定打断截断点
+            ctrl.send({
+              type: 'playback.progress',
+              utteranceId: st.utteranceId,
+              spokenChars: estimateSpokenChars(player.current!.playedSec, st.reply),
+            })
+          }
+        },
+      })
+      if (canvasRef.current) {
+        renderer.current = new VideoRenderer(canvasRef.current, sync, (e) =>
+          store.getState().setError(`解码失败: ${e.message}`),
+        )
+      }
+
+      // 3. 媒体通道
+      const tp = new WsTransport(ORIGIN)
+      tp.onFrame(handleFrame)
+      tp.onClose(() => store.getState().setConnected(false))
+      await tp.connect(sid)
+      transport.current = tp
+
+      // 4. 麦克风
+      const cap = new AudioCapture({
+        targetSampleRate: 16000,
+        frameMs: 20,
+        onFrame: (pcm, pts) => tp.sendMicAudio(pcm, pts),
+        onLevel: (rms) => store.getState().setMicLevel(rms),
+      })
+      await cap.start()
+      capture.current = cap
+
+      ctrl.send({ type: 'session.start' })
+      s.setConnected(true)
+    } catch (e) {
+      s.setError(e instanceof Error ? e.message : String(e))
+      await stop()
+    }
+  }, [canvasRef, handleControl, handleFrame, store])
+
+  const stop = useCallback(async () => {
+    control.current?.send({ type: 'session.end' })
+    await capture.current?.stop()
+    capture.current = null
+    player.current?.stopAll()
+    player.current = null
+    renderer.current?.close()
+    renderer.current = null
+    transport.current?.close()
+    transport.current = null
+    control.current?.close()
+    control.current = null
+    await audioCtx.current?.close()
+    audioCtx.current = null
+    store.getState().reset()
+    store.getState().setConnected(false)
+  }, [store])
+
+  const interrupt = useCallback(() => {
+    // 先本地停声，再通知服务端 —— 用户的感受优先于服务端状态一致性
+    player.current?.stopAll()
+    renderer.current?.reset()
+    control.current?.send({ type: 'interrupt' })
+  }, [])
+
+  const sendText = useCallback((text: string) => {
+    control.current?.send({ type: 'text.input', text })
+  }, [])
+
+  useEffect(() => () => void stop(), [stop])
+
+  return { start, stop, interrupt, sendText, stats: () => renderer.current?.stats }
+}
+
+async function waitFor<T>(get: () => T | null, timeoutMs: number): Promise<T | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const v = get()
+    if (v) return v
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  return null
+}
+
+/** 按已播时长估算已朗读字数。中文约 5 字/秒，M1 够用，M2 应由 TTS 回报精确边界。 */
+function estimateSpokenChars(playedSec: number, fullText: string): number {
+  return Math.min(fullText.length, Math.floor(playedSec * 5))
+}
