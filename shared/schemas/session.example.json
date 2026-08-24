@@ -1,0 +1,17 @@
+{
+  "sessionId": "s_20260824_0001",
+  "avatarId": "avatar_default",
+  "voiceId": "voice_default",
+  "kbId": "kb_default",
+  "config": {
+    "maxReplyChars": 120,
+    "historyTurns": 8,
+    "vadSilenceMs": 200,
+    "bargeInEnabled": true,
+    "bargeInThreshold": 0.6,
+    "ragEnabled": true,
+    "ragTimeoutMs": 200,
+    "resolution": "720p",
+    "fps": 30
+  }
+}

@@ -1,0 +1,46 @@
+# 依赖
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+
+# 模型权重与大文件
+*.pth
+*.pt
+*.onnx
+*.safetensors
+*.bin
+models/
+checkpoints/
+
+# 素材（走 MinIO，仅保留 manifest）
+assets/avatars/*
+!assets/avatars/*.manifest.json
+!assets/avatars/.gitkeep
+assets/voices/*
+!assets/voices/*.manifest.json
+!assets/voices/.gitkeep
+
+# 媒体产物
+*.mp4
+*.wav
+*.mp3
+recordings/
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 日志与临时
+logs/
+*.log
+tmp/
+.DS_Store
+.idea/
+.vscode/
