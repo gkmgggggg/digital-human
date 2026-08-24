@@ -47,3 +47,9 @@ export const useSession = create<SessionStore>((set) => ({
   reset: () =>
     set({ state: 'idle', partial: '', reply: '', utteranceId: null, error: null, micLevel: 0 }),
 }))
+
+// 开发期调试钩子：可在控制台直接驱动 UI 状态，
+// 便于在推理链路尚未接通时验证各状态的视觉表现。
+if (import.meta.env.DEV) {
+  ;(window as unknown as { __dh: unknown }).__dh = useSession
+}
