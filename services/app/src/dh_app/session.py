@@ -1,0 +1,103 @@
+"""会话对象与注册表。
+
+全系统唯一的有状态之处（见 docs/01）。推理服务必须保持无状态、可随时重启。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from fastapi import WebSocket
+from pydantic import BaseModel
+
+from .media.ws_transport import WebSocketTransport
+from .pipeline.fsm import SessionFSM, State
+from .pipeline.interrupt import InterruptController
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Turn:
+    role: str  # "user" | "assistant"
+    text: str
+
+
+@dataclass
+class Session:
+    id: str
+    control: WebSocket
+    avatar_id: str = "avatar_default"
+    voice_id: str = "voice_default"
+    kb_id: str = "kb_default"
+    created_at: float = field(default_factory=time.monotonic)
+
+    fsm: SessionFSM = field(init=False)
+    interrupt: InterruptController = field(default_factory=InterruptController)
+    media: WebSocketTransport | None = None
+    history: list[Turn] = field(default_factory=list)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def __post_init__(self) -> None:
+        self.fsm = SessionFSM(on_change=self._on_state_change)
+        self._pending_state: State | None = None
+
+    def _on_state_change(self, _prev: State, nxt: State) -> None:
+        # FSM 回调是同步的，这里只记录，由调用方负责推送
+        self._pending_state = nxt
+
+    def take_pending_state(self) -> State | None:
+        s, self._pending_state = self._pending_state, None
+        return s
+
+    async def send(self, msg: BaseModel) -> None:
+        """向控制通道推送消息。控制通道与媒体通道分离，不会被媒体流阻塞。"""
+        try:
+            await self.control.send_text(msg.model_dump_json())
+        except Exception as exc:
+            log.debug("会话 %s 控制通道发送失败: %s", self.id, exc)
+
+    def append_history(self, role: str, text: str) -> None:
+        if text:
+            self.history.append(Turn(role, text))
+
+    def recent_history(self, turns: int) -> list[Turn]:
+        return self.history[-turns * 2 :] if turns > 0 else []
+
+    async def close(self) -> None:
+        if self.media:
+            await self.media.close()
+
+
+class SessionRegistry:
+    def __init__(self) -> None:
+        self._sessions: dict[str, Session] = {}
+
+    def create(self, control: WebSocket) -> Session:
+        sid = f"s_{uuid.uuid4().hex[:12]}"
+        s = Session(id=sid, control=control)
+        self._sessions[sid] = s
+        log.info("会话创建 %s（当前 %d 个）", sid, len(self._sessions))
+        return s
+
+    def get(self, sid: str) -> Session | None:
+        return self._sessions.get(sid)
+
+    async def drop(self, sid: str) -> None:
+        s = self._sessions.pop(sid, None)
+        if s:
+            await s.close()
+            log.info("会话结束 %s（剩余 %d 个）", sid, len(self._sessions))
+
+    def __len__(self) -> int:
+        return len(self._sessions)
+
+    @property
+    def all(self) -> list[Session]:
+        return list(self._sessions.values())
+
+
+registry = SessionRegistry()

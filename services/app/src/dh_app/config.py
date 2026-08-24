@@ -1,0 +1,44 @@
+"""运行时配置。所有可调参数集中于此，避免散落在代码各处。"""
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="DH_", env_file=".env", extra="ignore")
+
+    host: str = "0.0.0.0"
+    port: int = 18080
+
+    # ── 下游服务 ──
+    asr_endpoint: str = "http://127.0.0.1:19001"
+    llm_endpoint: str = "http://127.0.0.1:18000/v1"
+    llm_model: str = "Qwen3-14B-AWQ"
+    rag_endpoint: str = "http://127.0.0.1:19002"
+    tts_endpoint: str = "http://127.0.0.1:19003"
+    render_endpoint: str = "http://127.0.0.1:19004"
+
+    # ── 音频参数 ──
+    mic_sample_rate: int = 16000       # 上行采样率，ASR 要求
+    tts_sample_rate: int = 24000       # 下行采样率，CosyVoice 输出
+    audio_frame_ms: int = 20           # 上行分包粒度
+
+    # ── 分句切分（见 pipeline/segmenter.py）──
+    seg_first_min_chars: int = 6       # 首句最小字数，抢首帧
+    seg_comma_min_chars: int = 12      # 逗号处切分的最小累计字数
+    seg_force_max_chars: int = 30      # 无标点时的强制切分长度
+
+    # ── 打断 ──
+    vad_silence_ms: int = 200          # 端点判定静音时长
+    barge_in_threshold: float = 0.6    # Silero VAD 语音概率阈值
+    barge_in_min_ms: int = 120         # 持续多久才认定为真打断
+    abort_timeout_s: float = 1.0       # abort 请求超时，必须短
+
+    # ── 回复约束 ──
+    max_reply_chars: int = 120
+    history_turns: int = 8
+
+    # ── 可观测 ──
+    otlp_endpoint: str = ""
+    log_level: str = "info"
+
+
+settings = Settings()
