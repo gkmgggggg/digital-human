@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 
-const APP = process.env.DH_APP_ORIGIN ?? 'http://192.168.5.17:18080'
+const APP = process.env.DH_APP_ORIGIN ?? 'http://127.0.0.1:18080'
 const WS = APP.replace(/^http/, 'ws')
 
 export default defineConfig({

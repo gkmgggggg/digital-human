@@ -54,10 +54,10 @@ __dh.setState({ reply: '测试文本', micLevel: 0.2, connected: true })
 pnpm dev
 ```
 
-默认代理到 `http://192.168.5.17:18080`，可用 `DH_APP_ORIGIN` 覆盖：
+默认代理到本机 `http://127.0.0.1:18080`，可用 `DH_APP_ORIGIN` 覆盖（例如后端运行在其他内网主机上）：
 
 ```bash
-DH_APP_ORIGIN=http://localhost:18080 pnpm dev
+DH_APP_ORIGIN=http://192.168.5.17:18080 pnpm dev
 ```
 
 ## ⚠️ 麦克风需要安全上下文
