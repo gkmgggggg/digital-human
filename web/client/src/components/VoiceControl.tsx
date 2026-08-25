@@ -10,10 +10,12 @@ export function VoiceControl({
   active,
   level,
   onClick,
+  labels,
 }: {
   active: boolean
   level: number
   onClick: () => void
+  labels?: { inactive: string; active: string }
 }) {
   // rms 通常在 0~0.3，需放大后截断才有可见反馈
   const amp = Math.min(level * 5.5, 1)
@@ -21,7 +23,7 @@ export function VoiceControl({
   return (
     <button
       onClick={onClick}
-      aria-label={active ? '结束对话' : '开始对话'}
+      aria-label={active ? (labels?.active ?? '结束对话') : (labels?.inactive ?? '开始对话')}
       className="group relative grid h-24 w-24 shrink-0 place-items-center rounded-full outline-none"
     >
       {/* 电平环：实时缩放 */}
@@ -67,7 +69,7 @@ export function VoiceControl({
         className="etched absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap transition-colors"
         style={{ color: active ? 'var(--color-in)' : undefined }}
       >
-        {active ? 'live' : 'start'}
+        {active ? (labels?.active ?? 'live') : (labels?.inactive ?? 'start')}
       </span>
     </button>
   )

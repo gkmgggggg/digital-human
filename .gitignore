@@ -36,6 +36,7 @@ recordings/
 !.env.example
 *.pem
 *.key
+web/client/.cert/
 
 # 日志与临时
 logs/

@@ -6,13 +6,20 @@ import type { SessionState } from '@dh/shared'
 /**
  * 数字人舞台 —— 取景器隐喻。
  *
- * 用 <canvas> 而非 <video>：WebCodecs 解出的是 VideoFrame，需自行绘制。
+ * 原生模式用 <canvas> 绘制 WebCodecs VideoFrame；LiveTalking 模式用 <video>
+ * 承载 WebRTC 音视频轨道。
  * 四角取景标记随状态张合，思考态有扫描线掠过。
  */
 export const AvatarStage = forwardRef<
   HTMLCanvasElement,
-  { state: SessionState; className?: string; children?: React.ReactNode }
->(function AvatarStage({ state, className, children }, ref) {
+  {
+    state: SessionState
+    provider?: 'native' | 'livetalk'
+    videoRef?: React.Ref<HTMLVideoElement>
+    className?: string
+    children?: React.ReactNode
+  }
+>(function AvatarStage({ state, provider = 'native', videoRef, className, children }, ref) {
   const live = state !== 'idle'
   const tone =
     state === 'listening' ? 'var(--color-in)' : live ? 'var(--color-out)' : 'var(--color-etch)'
@@ -21,12 +28,22 @@ export const AvatarStage = forwardRef<
     <div className={cn('relative isolate', className)}>
       {/* 画面容器 */}
       <div className="panel relative h-full w-full overflow-hidden rounded-sm">
-        <canvas
-          ref={ref}
-          width={1280}
-          height={720}
-          className="h-full w-full object-contain"
-        />
+        {provider === 'livetalk' ? (
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            onClick={(event) => void event.currentTarget.play()}
+            className="h-full w-full bg-black object-contain"
+          />
+        ) : (
+          <canvas
+            ref={ref}
+            width={1280}
+            height={720}
+            className="h-full w-full object-contain"
+          />
+        )}
 
         {/* 取景辅助线：三分线 + 中心标记。取景器不该是空屏。 */}
         <Reticle dim={live} />
@@ -42,7 +59,9 @@ export const AvatarStage = forwardRef<
                 }}
               />
               <span className="etched">standby</span>
-              <span className="text-[13px] text-ink-dim">按下麦克风开始</span>
+              <span className="text-[13px] text-ink-dim">
+                {provider === 'livetalk' ? '连接 LiveTalking 开始' : '按下麦克风开始'}
+              </span>
             </div>
           </div>
         )}
@@ -80,7 +99,9 @@ export const AvatarStage = forwardRef<
       <div className="absolute -top-5 left-0 flex items-center gap-2">
         <span className="etched">stage</span>
         <span className="h-px w-6 bg-etch" />
-        <span className="etched tabular">1280×720</span>
+        <span className="etched tabular">
+          {provider === 'livetalk' ? 'webrtc · livetalking' : '1280×720'}
+        </span>
       </div>
     </div>
   )

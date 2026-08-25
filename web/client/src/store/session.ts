@@ -18,6 +18,7 @@ interface SessionStore {
   setConnected: (b: boolean) => void
   setPartial: (t: string) => void
   appendReply: (t: string) => void
+  clearReply: () => void
   startUtterance: (id: string) => void
   endUtterance: () => void
   setError: (e: string | null) => void
@@ -40,6 +41,7 @@ export const useSession = create<SessionStore>((set) => ({
   setConnected: (b) => set({ connected: b }),
   setPartial: (t) => set({ partial: t }),
   appendReply: (t) => set((s) => ({ reply: s.reply + t })),
+  clearReply: () => set({ reply: '' }),
   startUtterance: (id) => set({ utteranceId: id, reply: '' }),
   endUtterance: () => set({ utteranceId: null }),
   setError: (e) => set({ error: e }),

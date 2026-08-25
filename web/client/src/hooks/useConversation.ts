@@ -16,11 +16,20 @@ import { AudioCapture } from '@/media/AudioCapture'
 import { AudioPlayer } from '@/media/AudioPlayer'
 import { SyncClock } from '@/media/SyncClock'
 import { VideoRenderer } from '@/media/VideoRenderer'
+import { LiveTalkAudioInput } from '@/livetalk/LiveTalkAudioInput'
+import { LiveTalkClient, type LiveTalkMessageType } from '@/livetalk/LiveTalkClient'
 import { useSession } from '@/store/session'
 
 const ORIGIN = location.origin.replace(/^http/, 'ws')
+const MEDIA_PROVIDER: 'native' | 'livetalk' =
+  import.meta.env.VITE_MEDIA_PROVIDER === 'livetalk' ? 'livetalk' : 'native'
+const LIVETALK_ORIGIN = import.meta.env.VITE_LIVETALK_ORIGIN || '/livetalk'
 
-export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
+export function useConversation(
+  canvasRef: React.RefObject<HTMLCanvasElement | null>,
+  videoRef: React.RefObject<HTMLVideoElement | null>,
+  audioInputDeviceId?: string,
+) {
   const control = useRef<ControlChannel | null>(null)
   const transport = useRef<WsTransport | null>(null)
   const capture = useRef<AudioCapture | null>(null)
@@ -28,8 +37,25 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
   const renderer = useRef<VideoRenderer | null>(null)
   const clock = useRef<SyncClock | null>(null)
   const audioCtx = useRef<AudioContext | null>(null)
+  const liveTalk = useRef<LiveTalkClient | null>(null)
+  const liveTalkAudio = useRef<LiveTalkAudioInput | null>(null)
+  const replyClearTimer = useRef<number | null>(null)
 
   const store = useSession
+
+  const cancelReplyClear = useCallback(() => {
+    if (replyClearTimer.current === null) return
+    window.clearTimeout(replyClearTimer.current)
+    replyClearTimer.current = null
+  }, [])
+
+  const scheduleReplyClear = useCallback(() => {
+    cancelReplyClear()
+    replyClearTimer.current = window.setTimeout(() => {
+      store.getState().clearReply()
+      replyClearTimer.current = null
+    }, 2000)
+  }, [cancelReplyClear, store])
 
   const handleFrame = useCallback((frame: MediaFrame) => {
     switch (frame.type) {
@@ -66,9 +92,11 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
         s.setPartial('')
         break
       case 'llm.delta':
+        cancelReplyClear()
         s.appendReply(msg.text)
         break
       case 'speak.start':
+        cancelReplyClear()
         s.startUtterance(msg.utteranceId)
         break
       case 'speak.stop':
@@ -76,12 +104,13 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
         player.current?.stopAll()
         renderer.current?.reset()
         s.endUtterance()
+        scheduleReplyClear()
         break
       case 'error':
         s.setError(`${msg.code}: ${msg.msg}`)
         break
     }
-  }, [store])
+  }, [cancelReplyClear, scheduleReplyClear, store])
 
   const start = useCallback(async () => {
     const s = store.getState()
@@ -90,12 +119,92 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
     // 第二次启动的媒体 WebSocket 就会在握手阶段收到 403。
     s.setSession(null)
 
-    if (!VideoRenderer.isSupported) {
+    if (MEDIA_PROVIDER === 'native' && !VideoRenderer.isSupported) {
       s.setError('浏览器不支持 WebCodecs，请使用 Chrome/Edge 94 以上版本')
       return
     }
 
     try {
+      if (MEDIA_PROVIDER === 'livetalk') {
+        if (!videoRef.current) throw new Error('LiveTalking 视频舞台尚未就绪')
+        const client = new LiveTalkClient({
+          baseUrl: LIVETALK_ORIGIN,
+          video: videoRef.current,
+          messageType: (import.meta.env.VITE_LIVETALK_MESSAGE_TYPE || 'chat') as LiveTalkMessageType,
+          avatar: import.meta.env.VITE_LIVETALK_AVATAR,
+          refAudio: import.meta.env.VITE_LIVETALK_REF_AUDIO,
+          refText: import.meta.env.VITE_LIVETALK_REF_TEXT,
+          iceServer: import.meta.env.VITE_LIVETALK_ICE_SERVER,
+          onConnectionChange: (connected) => {
+            store.getState().setConnected(connected)
+            if (!connected) store.getState().setState('idle')
+          },
+          onSpeakingChange: (speaking) => {
+            const current = store.getState()
+            if (speaking) {
+              cancelReplyClear()
+              current.setPartial('')
+              if (!current.utteranceId) current.startUtterance(crypto.randomUUID())
+              current.setState('speaking')
+            } else if (current.state === 'thinking' || current.state === 'speaking') {
+              current.setPartial('')
+              current.endUtterance()
+              current.setState('listening')
+              scheduleReplyClear()
+            }
+          },
+          onTextChunk: (text) => {
+            cancelReplyClear()
+            const current = store.getState()
+            if (!current.utteranceId) current.startUtterance(crypto.randomUUID())
+            current.appendReply(text)
+          },
+          onError: (error) => store.getState().setError(error.message),
+        })
+        liveTalk.current = client
+        const sessionId = await client.connect()
+        s.setSession(sessionId)
+        s.setConnected(true)
+        s.setState('listening')
+
+        const audioInput = new LiveTalkAudioInput({
+          baseUrl: LIVETALK_ORIGIN,
+          deviceId: audioInputDeviceId,
+          onLevel: (level) => store.getState().setMicLevel(level),
+          onSpeechStart: () => {
+            cancelReplyClear()
+            const current = store.getState()
+            const shouldInterrupt = current.state === 'thinking' || current.state === 'speaking'
+            current.clearReply()
+            current.setPartial('正在聆听…')
+            current.setState('listening')
+            if (shouldInterrupt) {
+              void client.interrupt().catch((error) =>
+                store.getState().setError(error instanceof Error ? error.message : String(error)),
+              )
+            }
+          },
+          onTranscript: (text) => {
+            const current = store.getState()
+            current.setPartial(text)
+            current.setState('thinking')
+            void client.sendText(text).catch((error) => {
+              current.setState('listening')
+              current.setError(error instanceof Error ? error.message : String(error))
+            })
+          },
+          onError: (error) => store.getState().setError(error.message),
+        })
+        liveTalkAudio.current = audioInput
+        try {
+          await audioInput.start()
+        } catch (error) {
+          // 音视频会话仍可用于文字输入，麦克风错误单独呈现，不拆掉已建立的 WebRTC。
+          s.setError(error instanceof Error ? error.message : String(error))
+        }
+        return
+      }
+
       // 1. 控制通道，拿到 sessionId
       const ctrl = new ControlChannel(`${ORIGIN}/ws/control`)
       ctrl.on(handleControl)
@@ -140,6 +249,7 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
 
       // 4. 麦克风
       const cap = new AudioCapture({
+        deviceId: audioInputDeviceId,
         targetSampleRate: 16000,
         frameMs: 20,
         onFrame: (pcm, pts) => tp.sendMicAudio(pcm, pts),
@@ -151,12 +261,27 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
       ctrl.send({ type: 'session.start' })
       s.setConnected(true)
     } catch (e) {
-      s.setError(e instanceof Error ? e.message : String(e))
+      const message = e instanceof Error ? e.message : String(e)
       await stop()
+      store.getState().setError(message)
     }
-  }, [canvasRef, handleControl, handleFrame, store])
+  }, [
+    cancelReplyClear,
+    audioInputDeviceId,
+    canvasRef,
+    handleControl,
+    handleFrame,
+    scheduleReplyClear,
+    store,
+    videoRef,
+  ])
 
   const stop = useCallback(async () => {
+    cancelReplyClear()
+    await liveTalkAudio.current?.stop()
+    liveTalkAudio.current = null
+    liveTalk.current?.close()
+    liveTalk.current = null
     control.current?.send({ type: 'session.end' })
     await capture.current?.stop()
     capture.current = null
@@ -171,22 +296,50 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
     await audioCtx.current?.close()
     audioCtx.current = null
     store.getState().reset()
-  }, [store])
+  }, [cancelReplyClear, store])
 
   const interrupt = useCallback(() => {
     // 先本地停声，再通知服务端 —— 用户的感受优先于服务端状态一致性
     player.current?.stopAll()
     renderer.current?.reset()
+    if (liveTalk.current) {
+      cancelReplyClear()
+      store.getState().clearReply()
+      store.getState().setState('listening')
+      void liveTalk.current.interrupt().catch((error) =>
+        store.getState().setError(error instanceof Error ? error.message : String(error)),
+      )
+      return
+    }
     control.current?.send({ type: 'interrupt' })
-  }, [])
+  }, [cancelReplyClear, store])
 
   const sendText = useCallback((text: string) => {
+    if (liveTalk.current) {
+      cancelReplyClear()
+      const s = store.getState()
+      s.clearReply()
+      s.setPartial(text)
+      s.setState('thinking')
+      void liveTalk.current.sendText(text).catch((error) => {
+        s.setState('listening')
+        s.setError(error instanceof Error ? error.message : String(error))
+      })
+      return
+    }
     control.current?.send({ type: 'text.input', text })
-  }, [])
+  }, [cancelReplyClear, store])
 
   useEffect(() => () => void stop(), [stop])
 
-  return { start, stop, interrupt, sendText, stats: () => renderer.current?.stats }
+  return {
+    start,
+    stop,
+    interrupt,
+    sendText,
+    provider: MEDIA_PROVIDER,
+    stats: () => liveTalk.current?.stats ?? renderer.current?.stats,
+  }
 }
 
 async function waitFor<T>(get: () => T | null, timeoutMs: number): Promise<T | null> {
