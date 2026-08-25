@@ -22,7 +22,9 @@ async def lifespan(app: FastAPI):
     log.info("dh-app 启动于 %s:%d", settings.host, settings.port)
     yield
     for s in registry.all:
+        await ws.orchestrator.close_session(s)
         await registry.drop(s.id)
+    await ws.orchestrator.close()
     log.info("dh-app 已停止")
 
 

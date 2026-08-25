@@ -86,6 +86,9 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
   const start = useCallback(async () => {
     const s = store.getState()
     s.setError(null)
+    // 必须先清掉上一次会话 ID；否则 waitFor 会立即返回已被服务端回收的旧会话，
+    // 第二次启动的媒体 WebSocket 就会在握手阶段收到 403。
+    s.setSession(null)
 
     if (!VideoRenderer.isSupported) {
       s.setError('浏览器不支持 WebCodecs，请使用 Chrome/Edge 94 以上版本')
@@ -168,7 +171,6 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
     await audioCtx.current?.close()
     audioCtx.current = null
     store.getState().reset()
-    store.getState().setConnected(false)
   }, [store])
 
   const interrupt = useCallback(() => {

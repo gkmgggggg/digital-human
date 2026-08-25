@@ -4,7 +4,8 @@
 流式语音合成，支持零样本音色克隆。首块延迟 ≤ 150ms。
 
 ## 接口
-待定义，见 `shared/schemas/`
+见 [`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)。
+app 已实现 PCM chunked 消费和取消客户端。
 
 ## 依赖
 CosyVoice 2

@@ -81,7 +81,7 @@ class WebSocketTransport(Transport):
                 await self._ws.send_bytes(frame.encode())
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - WebSocket backends raise several runtime types
             log.info("媒体发送循环结束: %s", exc)
         finally:
             self._open = False

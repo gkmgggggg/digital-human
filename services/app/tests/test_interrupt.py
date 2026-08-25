@@ -86,6 +86,14 @@ def test_begin_resets_interrupted_flag():
     assert not c.interrupted
 
 
+def test_complete_clears_current_utterance():
+    c = InterruptController()
+    u = c.begin("u1")
+    assert c.complete(u.generation) is u
+    assert c.current is None
+    assert c.interrupt() is None
+
+
 def test_unsubscribe():
     c = InterruptController()
     ev = c.subscribe()

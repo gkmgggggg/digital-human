@@ -80,6 +80,13 @@ class InterruptController:
             ev.set()
         return victim
 
+    def complete(self, generation: int) -> Utterance | None:
+        """Mark the current utterance complete so later idle interrupts cannot mutate it."""
+        if self._current is None or self._current.generation != generation:
+            return None
+        finished, self._current = self._current, None
+        return finished
+
     def subscribe(self) -> asyncio.Event:
         """订阅中断信号。各流水线阶段据此提前退出。"""
         ev = asyncio.Event()

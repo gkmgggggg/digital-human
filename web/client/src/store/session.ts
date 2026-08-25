@@ -13,7 +13,7 @@ interface SessionStore {
   error: string | null
   micLevel: number
 
-  setSession: (id: string) => void
+  setSession: (id: string | null) => void
   setState: (s: SessionState) => void
   setConnected: (b: boolean) => void
   setPartial: (t: string) => void
@@ -45,7 +45,16 @@ export const useSession = create<SessionStore>((set) => ({
   setError: (e) => set({ error: e }),
   setMicLevel: (l) => set({ micLevel: l }),
   reset: () =>
-    set({ state: 'idle', partial: '', reply: '', utteranceId: null, error: null, micLevel: 0 }),
+    set({
+      sessionId: null,
+      state: 'idle',
+      connected: false,
+      partial: '',
+      reply: '',
+      utteranceId: null,
+      error: null,
+      micLevel: 0,
+    }),
 }))
 
 // 开发期调试钩子：可在控制台直接驱动 UI 状态，

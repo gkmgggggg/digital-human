@@ -13,11 +13,15 @@ gateway + orchestrator + rag + 媒体转发。**全系统唯一有状态服务**
 | `pipeline/segmenter.py` | LLM 流式分句，首句抢首帧 |
 | `pipeline/fsm.py` | 会话状态机 |
 | `pipeline/interrupt.py` | 打断控制 + 代际号 + 截断点记录 |
+| `pipeline/orchestrator.py` | ASR→LLM→分句→TTS/render 全流式编排 |
+| `clients/` | ASR/LLM/TTS/render 异步流客户端 + abort |
 | `api/ws.py` | `/ws/control` + `/ws/media/{sid}` |
 
 ## 待实现
 
-`clients/`（asr/llm/tts/render 客户端）、`rag/`、`pipeline/orchestrator.py`、`telemetry.py`
+`rag/`、`telemetry.py`。各模型服务需要按
+[`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)
+实现推理端；app 侧接入与 mock 测试已经完成。
 
 ## 开发
 

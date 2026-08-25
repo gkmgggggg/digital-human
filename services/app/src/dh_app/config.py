@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     rag_endpoint: str = "http://127.0.0.1:19002"
     tts_endpoint: str = "http://127.0.0.1:19003"
     render_endpoint: str = "http://127.0.0.1:19004"
+    downstream_timeout_s: float = 30.0
 
     # ── 音频参数 ──
     mic_sample_rate: int = 16000       # 上行采样率，ASR 要求
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
     # ── 回复约束 ──
     max_reply_chars: int = 120
     history_turns: int = 8
+    system_prompt: str = "你是一名简洁、自然的中文数字人助手。回答应口语化且适合朗读。"
 
     # ── 可观测 ──
     otlp_endpoint: str = ""

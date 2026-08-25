@@ -40,6 +40,7 @@ class Session:
     media: WebSocketTransport | None = None
     history: list[Turn] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _tasks: set[asyncio.Task] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.fsm = SessionFSM(on_change=self._on_state_change)
@@ -57,7 +58,7 @@ class Session:
         """向控制通道推送消息。控制通道与媒体通道分离，不会被媒体流阻塞。"""
         try:
             await self.control.send_text(msg.model_dump_json())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a dead control socket must not break cleanup
             log.debug("会话 %s 控制通道发送失败: %s", self.id, exc)
 
     def append_history(self, role: str, text: str) -> None:
@@ -67,7 +68,20 @@ class Session:
     def recent_history(self, turns: int) -> list[Turn]:
         return self.history[-turns * 2 :] if turns > 0 else []
 
+    def spawn(self, coro, *, name: str) -> asyncio.Task:
+        """Start session-owned work which is always cancelled during cleanup."""
+        task = asyncio.create_task(coro, name=f"{name}:{self.id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
     async def close(self) -> None:
+        current = asyncio.current_task()
+        tasks = [task for task in self._tasks if task is not current and not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self.media:
             await self.media.close()
 
