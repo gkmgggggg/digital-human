@@ -1,7 +1,7 @@
 """WebSocket 双通道端点。
 
 /ws/control  文本 JSON —— 会话、字幕、状态、打断
-/ws/media    二进制   —— 上行 PCM，下行 H.264 + PCM
+/ws/media/{session_id}  二进制 —— 上行 PCM，下行 H.264 + PCM
 
 分两条连接的原因：媒体通道持续高频传输，若与控制通道复用，
 一个大视频帧会阻塞其后的 interrupt 信号，打断延迟会被媒体流拖垮。

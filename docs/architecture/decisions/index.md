@@ -1,0 +1,18 @@
+# 架构决策记录（ADR）
+
+ADR 用于记录影响多个模块、长期维护成本较高或难以逆转的决定。已接受的 ADR 不应被直接覆写；改变决定时新增 ADR，并标记被替代关系。
+
+## 状态
+
+- `proposed`：讨论中，尚不能作为实现依据。
+- `accepted`：已接受，代码和长期文档必须遵循。
+- `deprecated`：不再建议用于新实现，但兼容性可能仍存在。
+- `superseded`：已由另一份 ADR 替代。
+
+## 索引
+
+- [ADR-0001：采用文档驱动开发与分层文档结构](0001-document-driven-development.md)
+
+## 新建方式
+
+复制 [`template.md`](template.md)，文件名使用 `NNNN-short-title.md`。至少记录背景、决定、后果和验证方式。

@@ -1,0 +1,656 @@
+# 后端接口参考
+
+> 状态：当前实现基线<br>
+> 版本：app v0.1.0 / WebSocket v0.2 / 推理 HTTP v0.1<br>
+> 最后复核：2026-08-25<br>
+> 实现：`services/app/src/dh_app/`
+
+本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket 接口，以及 app 调用 ASR、LLM、TTS、render 的内部 HTTP 流接口。
+
+## 1. 实现状态与约定
+
+| 范围 | 状态 | 说明 |
+|---|---|---|
+| `services/app` HTTP/WebSocket | 已实现并有自动化测试 | 当前可运行后端 |
+| ASR/LLM/TTS/render 客户端 | 已实现并有 mock 测试 | app 侧请求和流解析已实现 |
+| ASR/TTS/render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
+| LLM 服务端 | 使用 vLLM/OpenAI 兼容服务 | 仓库只保存部署说明 |
+| RAG、管理后台 API | 未实现 | 当前没有可调用路由 |
+
+接口字段的权威契约仍是：
+
+- 浏览器双通道协议：[`shared/schemas/ws-protocol.md`](../../shared/schemas/ws-protocol.md)
+- 推理服务流协议：[`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)
+- 媒体 framing：后端 `media/framing.py` 与前端 `types/framing.ts`
+
+除非部署层另行配置，app 默认监听 `http://0.0.0.0:18080`。当前没有鉴权、租户或权限校验；CORS 也允许任意 origin，只适合开发和受控内网，生产暴露前必须补齐安全边界。
+
+## 2. 接口总览
+
+### 2.1 app 对外接口
+
+| 方法/协议 | 路径 | 用途 | 状态 |
+|---|---|---|---|
+| `GET` | `/health` | 进程健康与当前会话数 | 已实现 |
+| WebSocket | `/ws/control` | 会话、状态、字幕、打断 | 已实现 |
+| WebSocket | `/ws/media/{session_id}` | 上行麦克风 PCM、下行 PCM/H.264 | 已实现 |
+| `GET/HEAD` | `/openapi.json` | FastAPI 自动生成的 HTTP OpenAPI | 框架自动提供 |
+| `GET/HEAD` | `/docs` | Swagger UI | 框架自动提供 |
+| `GET/HEAD` | `/docs/oauth2-redirect` | Swagger UI OAuth2 回调辅助页 | 框架自动提供，当前业务未使用 OAuth2 |
+| `GET/HEAD` | `/redoc` | ReDoc | 框架自动提供 |
+
+OpenAPI 只能描述当前 HTTP 路由，因此 `/openapi.json` 不包含 WebSocket 消息和二进制 framing；完整接口应以本文及 schema 为准。
+
+### 2.2 app 调用的内部接口
+
+| 服务 | 方法 | 路径 | 流方向 |
+|---|---|---|---|
+| ASR | `POST` | `/v1/asr/stream` | PCM 请求流 → SSE 事件流 |
+| ASR | `POST` | `/v1/abort` | 取消请求 |
+| LLM | `POST` | `/v1/chat/completions` | JSON → OpenAI SSE token 流 |
+| LLM | `POST` | `/v1/abort` | 取消请求 |
+| TTS | `POST` | `/v1/tts/stream` | JSON → PCM 字节流 |
+| TTS | `POST` | `/v1/abort` | 取消请求 |
+| render | `POST` | `/v1/render/stream` | PCM 请求流 → H.264 业务帧流 |
+| render | `POST` | `/v1/abort` | 取消请求 |
+
+路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
+
+## 3. HTTP 接口
+
+### 3.1 `GET /health`
+
+返回 app 进程状态和注册表中的控制会话数量。它只证明 app 事件循环可响应，不探测 ASR、LLM、TTS、render、GPU 或媒体链路。
+
+响应：`200 application/json`
+
+```json
+{
+  "status": "ok",
+  "sessions": 2
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `status` | string | 当前固定为 `ok` |
+| `sessions` | integer | 当前控制会话注册数，最小为 0 |
+
+示例：
+
+```bash
+curl http://127.0.0.1:18080/health
+```
+
+## 4. 控制 WebSocket
+
+### 4.1 连接与生命周期
+
+连接地址：
+
+```text
+ws://<host>:18080/ws/control
+```
+
+服务端接受连接后立即创建会话，并首先发送 `session.ready`。客户端从该消息取得 `sessionId`，再用它连接媒体通道。推荐顺序：
+
+```text
+连接 /ws/control
+  ← session.ready
+连接 /ws/media/{sessionId}
+  → session.start
+  ← state(listening)
+  → 麦克风媒体帧或 text.input
+```
+
+控制连接断开时，服务端取消该会话的 ASR/回复任务、关闭媒体资源并从注册表移除会话。控制通道只接受 UTF-8 JSON 文本消息；二进制媒体不能发到此连接。
+
+当前实现没有强制 `session.start` 必须早于 `text.input`，但客户端不得依赖这一实现细节。稳定契约要求先完成 `session.ready`、媒体连接和 `session.start`。
+
+### 4.2 客户端 → 服务端消息
+
+所有消息都使用 `type` 作为判别字段。
+
+#### `session.start`
+
+写入本次会话的形象、音色和知识库选择，并将状态切换为 `listening`。
+
+```json
+{
+  "type": "session.start",
+  "avatarId": "avatar_default",
+  "voiceId": "voice_default",
+  "kbId": "kb_default"
+}
+```
+
+| 字段 | 类型 | 必填 | 默认值 |
+|---|---|---|---|
+| `type` | `session.start` | 是 | — |
+| `avatarId` | string | 否 | `avatar_default` |
+| `voiceId` | string | 否 | `voice_default` |
+| `kbId` | string | 否 | `kb_default` |
+
+当前资源服务和 RAG 尚未完整接入，ID 会保存在会话中并传给已接入的 TTS/render 链路，但不代表对应资源一定存在。
+
+服务端随后发送：
+
+```json
+{"type":"state","value":"listening"}
+```
+
+#### `text.input`
+
+提交无麦文本，跳过 ASR 并进入 LLM→TTS→render 流水线。
+
+```json
+{"type":"text.input","text":"请介绍一下这个系统"}
+```
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `type` | `text.input` | 固定值 |
+| `text` | string | 1～500 个字符；服务端执行前会去除首尾空白 |
+
+若已有回复任务在运行，新输入会先打断旧回复。有效输入通常先触发 `state(thinking)`，随后产生 `llm.delta`、`speak.start` 和媒体帧。
+
+#### `interrupt`
+
+手动打断当前 thinking/speaking 回复。
+
+```json
+{"type":"interrupt"}
+```
+
+服务端会同步清空待发媒体、取消回复任务、用代际号作废迟到产物，并异步调用 LLM/TTS/render 的 abort。若已进入 speaking，会发送 `speak.stop(reason=interrupted)`；随后状态回到 `listening`。空闲时发送此消息是安全的，但没有确认响应。
+
+#### `playback.progress`
+
+报告当前发言已实际播出的字符数，用于打断后只把用户听到的内容写入历史。
+
+```json
+{
+  "type": "playback.progress",
+  "utteranceId": "u_4a11c07335ce",
+  "spokenChars": 18
+}
+```
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `type` | `playback.progress` | 固定值 |
+| `utteranceId` | string | 必须是最近 `speak.start` 的 ID |
+| `spokenChars` | integer | ≥ 0 |
+
+服务端只接受当前发言的进度，旧 `utteranceId` 的迟到消息会被忽略。此消息没有确认响应。客户端应按实际文本播放进度上报，不能用音频 chunk 数代替字符数。
+
+#### `session.end`
+
+请求结束并回收会话。
+
+```json
+{"type":"session.end"}
+```
+
+当前没有 `session.ended` 确认消息。客户端发送后应主动关闭控制与媒体 WebSocket，并释放麦克风、AudioContext 和解码器。
+
+### 4.3 服务端 → 客户端消息
+
+#### `session.ready`
+
+控制连接建立后的第一条消息。
+
+```json
+{
+  "type": "session.ready",
+  "sessionId": "s_7b6fbfe2a248",
+  "audioSampleRate": 24000,
+  "micSampleRate": 16000
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `sessionId` | string | `s_` 前缀的会话 ID；用于媒体通道路径 |
+| `audioSampleRate` | integer | 下行 PCM 采样率，默认 24000 Hz |
+| `micSampleRate` | integer | 上行 PCM 采样率，默认 16000 Hz |
+
+#### `state`
+
+服务端权威会话状态。前端不得自行推断并覆盖它。
+
+```json
+{"type":"state","value":"thinking"}
+```
+
+| 值 | 含义 |
+|---|---|
+| `idle` | 已创建但未开始，或正在回收 |
+| `listening` | 接收用户输入 |
+| `thinking` | LLM 生成中，尚未开始播报 |
+| `speaking` | TTS/render 与播放阶段 |
+
+典型路径为 `idle → listening → thinking → speaking → listening`。错误或打断可以从 `thinking/speaking` 回到 `listening`。
+
+#### `asr.partial` / `asr.final`
+
+```json
+{"type":"asr.partial","text":"帮我查"}
+```
+
+```json
+{"type":"asr.final","text":"帮我查询今天的安排"}
+```
+
+`partial` 可多次出现，仅用于实时展示；`final` 表示本轮最终识别文本，并触发回复流水线。空白 final 不会向前端转发。
+
+#### `llm.delta`
+
+```json
+{"type":"llm.delta","text":"今天"}
+```
+
+每条消息包含本次增量文本，不是累计全文。客户端按到达顺序拼接。服务端当前限制单轮最多 120 个字符，该值可通过 `DH_MAX_REPLY_CHARS` 调整。
+
+#### `speak.start`
+
+```json
+{"type":"speak.start","utteranceId":"u_4a11c07335ce"}
+```
+
+首个可合成分句开始处理时发送。`utteranceId` 用于关联 `playback.progress`、`speak.stop` 和内部取消请求。
+
+#### `speak.stop`
+
+```json
+{
+  "type": "speak.stop",
+  "utteranceId": "u_4a11c07335ce",
+  "reason": "interrupted"
+}
+```
+
+`reason` 只能是：
+
+- `finished`：回复流水线正常完成；
+- `interrupted`：用户或新输入中断。客户端必须立即停止音频排期、清空视频队列并重置解码器。
+
+#### `error`
+
+```json
+{
+  "type": "error",
+  "code": "BAD_MESSAGE",
+  "msg": "消息格式不符合协议"
+}
+```
+
+| 错误码 | 当前来源 | 建议客户端行为 |
+|---|---|---|
+| `BAD_MESSAGE` | JSON 无效、未知 `type`、字段类型或约束错误 | 修正消息；连接仍保持 |
+| `ASR_TIMEOUT` | ASR 网络、协议或流处理异常 | 提示重说或检查 ASR |
+| `LLM_TIMEOUT` | LLM 网络、HTTP 或流处理异常 | 展示失败并回到监听 |
+| `RENDER_BUSY` | TTS/render 异常、媒体未连接或流水线异常 | 停止播放并提示稍后重试 |
+| `SESSION_EXPIRED` | 已定义，当前 app 尚未发送 | 预留：重新创建会话 |
+| `CONTENT_BLOCKED` | 已定义，当前 app 尚未发送 | 预留：展示安全提示 |
+
+错误码名称反映客户端兼容契约，不一定精确等于根因。例如当前 TTS 错误也映射为 `RENDER_BUSY`。
+
+### 4.4 控制通道校验行为
+
+- 非法 JSON 或不符合 Pydantic 模型的消息返回 `BAD_MESSAGE`，不会关闭连接。
+- `text.input.text` 超过 500 字、为空字符串或 `spokenChars < 0` 均属于坏消息。
+- 当前模型默认忽略未声明的额外 JSON 字段；客户端不应依赖这一行为。
+- 当前没有应用层 ack、请求序号、幂等键或重放保护。
+
+## 5. 媒体 WebSocket
+
+### 5.1 连接
+
+```text
+ws://<host>:18080/ws/media/{session_id}
+```
+
+`session_id` 来自 `session.ready.sessionId`。会话不存在时，服务端在握手阶段关闭连接：
+
+| WebSocket close code | reason |
+|---|---|
+| `4404` | `session not found` |
+
+媒体通道只发送和接收二进制消息。当前没有独立鉴权，持有 session ID 即可尝试绑定媒体连接；生产环境必须在网关层或协议层补充会话归属校验。
+
+### 5.2 二进制帧格式
+
+每条 WebSocket 二进制消息必须恰好包含一个完整业务帧：
+
+```text
+[1B type][8B pts_us][4B length][payload]
+```
+
+所有整数使用大端序，无填充。头部固定 13 字节。
+
+| 偏移 | 长度 | 字段 | 类型/约束 |
+|---:|---:|---|---|
+| 0 | 1 | `type` | 无符号 8 位帧类型 |
+| 1 | 8 | `pts_us` | 无符号 64 位微秒 PTS |
+| 9 | 4 | `length` | 无符号 32 位 payload 长度 |
+| 13 | `length` | `payload` | 最大 8 MiB |
+
+`length` 必须与实际剩余字节数完全一致。WebSocket 边界就是业务帧边界；这与 render HTTP 响应可以任意拆包、粘包不同。
+
+### 5.3 帧类型
+
+| type | 方向 | payload | PTS |
+|---|---|---|---|
+| `0x01` AUDIO | 服务端→客户端 | s16le、24kHz、单声道 PCM | 会话输出时间基 |
+| `0x02` VIDEO_KEY | 服务端→客户端 | H.264 IDR | 会话输出时间基 |
+| `0x03` VIDEO_DELTA | 服务端→客户端 | H.264 非关键帧 | 会话输出时间基 |
+| `0x04` VIDEO_CONFIG | 服务端→客户端 | 解码器配置 SPS/PPS | 当前固定为 0 |
+| `0x10` MIC_AUDIO | 客户端→服务端 | s16le、16kHz、单声道 PCM | 麦克风采样时间基 |
+
+客户端上行只允许 `0x10`。格式错误、长度错误、未知类型或其他方向的帧会被记录并忽略，连接保持存活。当前服务端不会进一步校验上行 PCM 是否确为 16kHz、单声道或 20ms 对齐。
+
+### 5.4 PTS 与同步
+
+- `pts_us` 单位为微秒，音频和视频共享同一时间基。
+- 上行推荐每 20ms 一帧：16kHz × 20ms × 1 channel × 2 bytes = 640 bytes。
+- 下行以音频为主时钟；视频早于音频超过 40ms 时等待，晚于超过 80ms 时丢帧追赶。
+- render 返回相对当前分句的 PTS，app 加上分句音频起点后再发送给浏览器。
+- 长会话中应使用整数/BigInt 处理 64 位 PTS，避免浮点累计漂移。
+
+### 5.5 背压
+
+下行发送队列默认容量为 120 帧，软阈值 30、硬阈值 90。超过软阈值后可以丢弃 `VIDEO_DELTA`；音频、视频配置和关键帧不主动丢弃。队列已满时会优先驱逐最旧的非关键帧；若无可驱逐帧，当前待入帧仍可能被拒绝，因此生产验收必须观察拥塞和音频连续性。
+
+### 5.6 Python 编码示例
+
+```python
+import struct
+
+MIC_AUDIO = 0x10
+pts_us = 20_000
+pcm = b"\x00\x00" * 320
+frame = struct.pack(">BQI", MIC_AUDIO, pts_us, len(pcm)) + pcm
+```
+
+## 6. 完整会话时序
+
+```mermaid
+sequenceDiagram
+    participant C as 浏览器
+    participant A as app
+    participant S as ASR
+    participant L as LLM
+    participant T as TTS
+    participant R as render
+
+    C->>A: WS /ws/control
+    A-->>C: session.ready(sessionId, sample rates)
+    C->>A: WS /ws/media/{sessionId}
+    C->>A: session.start
+    A-->>C: state(listening)
+    C->>A: MIC_AUDIO frames
+    A->>S: POST /v1/asr/stream (PCM records)
+    S-->>A: asr.partial / asr.final SSE
+    A-->>C: asr.partial / asr.final
+    A-->>C: state(thinking)
+    A->>L: POST /v1/chat/completions
+    L-->>A: SSE deltas
+    A-->>C: llm.delta
+    A-->>C: state(speaking) + speak.start
+    A->>T: POST /v1/tts/stream
+    T-->>A: PCM stream
+    A->>R: POST /v1/render/stream (same PCM stream)
+    A-->>C: AUDIO frames
+    R-->>A: VIDEO_CONFIG / VIDEO frames
+    A-->>C: VIDEO_CONFIG / VIDEO frames
+    A-->>C: speak.stop(finished) + state(listening)
+```
+
+## 7. ASR 内部接口
+
+默认基址：`DH_ASR_ENDPOINT=http://127.0.0.1:19001`
+
+### 7.1 `POST /v1/asr/stream`
+
+查询参数：
+
+| 参数 | 类型 | app 当前值 | 说明 |
+|---|---|---|---|
+| `session_id` | string | 当前 session ID | 必填 |
+| `sample_rate` | integer | 默认 16000 | 必填 |
+| `format` | string | `s16le` | 必填，当前只支持该值 |
+
+请求头：
+
+```http
+Content-Type: application/x-dh-pcm-stream
+Accept: text/event-stream
+```
+
+请求体是连续自描述记录，不可用 HTTP chunk 边界代替记录边界：
+
+```text
+[8B pts_us][4B payload_length][PCM payload] ...
+```
+
+整数为大端序。PCM 为 s16le、16kHz、单声道。
+
+响应为 SSE。每个事件的 `data` 必须是 JSON 对象：
+
+```text
+event: vad.start
+data: {"type":"vad.start"}
+
+data: {"type":"asr.partial","text":"你好"}
+
+data: {"type":"asr.final","text":"你好，请介绍一下"}
+
+```
+
+支持的 `type`：
+
+| 类型 | `text` | app 行为 |
+|---|---|---|
+| `vad.start` | 可省略 | thinking/speaking 时触发自动打断 |
+| `vad.end` | 可省略 | 当前解析但不产生额外动作 |
+| `asr.partial` | string | 转发为控制消息 |
+| `asr.final` | string | 转发并启动回复；空白文本忽略 |
+
+事件名可放在 SSE `event:` 字段；若 JSON 中有 `type`，以 JSON 为准。未知事件被忽略，非对象 JSON 被视为协议错误。
+
+### 7.2 `POST /v1/abort`
+
+```json
+{"sessionId":"s_7b6fbfe2a248"}
+```
+
+ASR 客户端提供该接口契约，但当前回复打断不会终止持续的会话级 ASR 流；ASR 流通常随会话关闭而取消。
+
+## 8. LLM 内部接口
+
+默认基址：`DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`
+
+### 8.1 `POST /chat/completions`
+
+最终默认 URL 为 `/v1/chat/completions`。请求兼容 OpenAI Chat Completions：
+
+```json
+{
+  "model": "Qwen3-14B-AWQ",
+  "messages": [
+    {"role":"system","content":"你是一名简洁、自然的中文数字人助手。"},
+    {"role":"user","content":"你好"}
+  ],
+  "stream": true,
+  "max_tokens": 240,
+  "metadata": {
+    "sessionId": "s_7b6fbfe2a248",
+    "utteranceId": "u_4a11c07335ce"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `model` | string | `DH_LLM_MODEL` |
+| `messages` | array | system prompt + 最近会话历史 |
+| `stream` | boolean | 固定为 `true` |
+| `max_tokens` | integer | `max(64, max_reply_chars × 2)` |
+| `metadata.sessionId` | string | 链路关联 ID |
+| `metadata.utteranceId` | string | 发言关联 ID |
+
+响应为 OpenAI 兼容 SSE：
+
+```text
+data: {"choices":[{"delta":{"content":"你"}}]}
+
+data: {"choices":[{"delta":{"content":"好"}}]}
+
+data: [DONE]
+
+```
+
+app 只读取 `choices[0].delta.content`，空 choices、无 content 和其他字段会被忽略。
+
+### 8.2 `POST /abort`
+
+基于默认基址，最终 URL 为 `/v1/abort`。
+
+```json
+{
+  "sessionId": "s_7b6fbfe2a248",
+  "utteranceId": "u_4a11c07335ce"
+}
+```
+
+## 9. TTS 内部接口
+
+默认基址：`DH_TTS_ENDPOINT=http://127.0.0.1:19003`
+
+### 9.1 `POST /v1/tts/stream`
+
+请求：`application/json`
+
+```json
+{
+  "text": "你好，很高兴见到你。",
+  "voiceId": "voice_default",
+  "sessionId": "s_7b6fbfe2a248",
+  "utteranceId": "u_4a11c07335ce",
+  "sampleRate": 24000,
+  "format": "s16le"
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `text` | string | 分句后的单段可朗读文本 |
+| `voiceId` | string | 会话选择的音色 ID |
+| `sessionId` | string | 会话 ID |
+| `utteranceId` | string | 发言 ID；多个分句可共享 |
+| `sampleRate` | integer | 默认 24000 |
+| `format` | string | 固定为 `s16le` |
+
+请求头包含 `Accept: application/octet-stream`。响应是 24kHz、单声道、s16le 原始 PCM 字节流。HTTP chunk 边界没有业务含义，app 会拼接奇数字节边界；流最终总长度必须是偶数，否则视为无效 PCM。
+
+### 9.2 `POST /v1/abort`
+
+```json
+{
+  "sessionId": "s_7b6fbfe2a248",
+  "utteranceId": "u_4a11c07335ce"
+}
+```
+
+## 10. render 内部接口
+
+默认基址：`DH_RENDER_ENDPOINT=http://127.0.0.1:19004`
+
+### 10.1 `POST /v1/render/stream`
+
+查询参数：
+
+| 参数 | 类型 | app 当前值 |
+|---|---|---|
+| `avatar_id` | string | 会话选择的形象 ID |
+| `session_id` | string | 当前会话 ID |
+| `utterance_id` | string | 当前发言 ID |
+| `sample_rate` | integer | 默认 24000 |
+| `format` | string | `s16le` |
+
+请求头：
+
+```http
+Content-Type: application/octet-stream
+Accept: application/x-dh-media-stream
+```
+
+请求体是与发送给浏览器相同的 TTS PCM 字节流。HTTP chunk 边界没有业务含义。
+
+响应由连续媒体记录组成：
+
+```text
+[1B type][8B relative_pts_us][4B payload_length][payload] ...
+```
+
+允许的响应类型：
+
+| type | 内容 |
+|---|---|
+| `0x04` | 视频解码器配置 SPS/PPS |
+| `0x02` | H.264 IDR |
+| `0x03` | H.264 非关键帧 |
+
+app 解析器支持任意 HTTP 拆包和粘包。单帧 payload 最大 8 MiB；流结束时存在残缺记录会被视为协议错误。其他合法 framing 类型会被忽略，未知 type 会导致解析错误。
+
+`relative_pts_us` 相对于当前 TTS 分句起点。app 在转发浏览器前转换为连续的会话输出 PTS。
+
+### 10.2 `POST /v1/abort`
+
+```json
+{
+  "sessionId": "s_7b6fbfe2a248",
+  "utteranceId": "u_4a11c07335ce"
+}
+```
+
+## 11. 下游通用错误与取消语义
+
+- 正常流接口必须返回 2xx；非 2xx 会成为 `ServiceError`，日志最多读取响应体前 300 字节。
+- `429` 和 `5xx` 被标记为可重试，其他 HTTP 错误标记为不可重试；当前编排层没有自动重试。
+- SSE 解析不依赖 HTTP chunk 边界，支持多行 `data:`、注释行和尾部无空行事件。
+- abort 必须走独立连接/请求路径，不能排在长响应之后。
+- app 并发调用 LLM、TTS、render abort；取消请求的网络错误被吞掉，不能阻塞本地打断。
+- 当前没有统一的下游错误响应 JSON schema，服务端实现可返回诊断文本，但不得包含密钥或用户原始媒体。
+
+## 12. 兼容性与变更规则
+
+以下内容属于跨端或跨进程契约，不能静默修改：
+
+- WebSocket 消息 `type`、字段名、必填性和约束；
+- 帧类型数值、13 字节头部、大端序和 PTS 微秒单位；
+- PCM 的采样率、声道和 s16le 格式；
+- render 相对 PTS 与 app 会话 PTS 的转换方式；
+- 控制/媒体双通道和独立 abort 路径。
+
+变更这些接口时，必须在同一变更中同步：
+
+1. `shared/schemas/` 权威协议；
+2. 后端 Pydantic/framing/客户端实现；
+3. `web/packages/shared/` TypeScript 类型和 framing；
+4. 后端与前端测试；
+5. 本接口参考、相关 ADR 和发布记录。
+
+## 13. 当前未提供的接口
+
+仓库中没有以下可调用后端 API：
+
+- 会话 REST CRUD；
+- 形象、音色、知识库管理 API；
+- RAG 查询 API；
+- 登录、鉴权、权限和审计 API；
+- 指标、追踪查询或管理 API；
+- 文件上传、模型管理或离线任务 API。
+
+这些能力出现在产品需求或路线图中时均属于待实现项，不应由客户端提前依赖。

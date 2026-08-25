@@ -2,7 +2,7 @@ import type { FrameTypeValue, MediaFrame } from '../types/framing'
 
 /**
  * 媒体传输抽象。M1 用 WebSocket，M2+ 可换 WebRTC 而不改动上层。
- * 见 docs/04 §7.4。
+ * 见 docs/architecture/system-specification.md §7.4。
  */
 export interface Transport {
   connect(sessionId: string): Promise<void>

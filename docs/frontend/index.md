@@ -1,0 +1,34 @@
+# 前端架构
+
+> 实现位置：`web/client/`、`web/packages/shared/`  
+> 技术栈：React 19、TypeScript、Vite、WebCodecs、Web Audio API
+
+## 职责边界
+
+浏览器端负责采集麦克风音频、维护控制与媒体双通道、展示服务端会话状态、播放 PCM 音频并解码 H.264 视频。业务会话状态由服务端持有，前端不自行推断权威状态。
+
+## 不可破坏的约束
+
+- 控制 JSON 与高频二进制媒体帧使用独立 WebSocket；打断不能排在媒体队列之后。
+- 音频是播放主时钟。视频早到则等待，晚到则丢弃非关键帧追赶。
+- 打断时立即停止音频排期、清空视频队列并重置解码器。
+- 媒体热路径避免 React 重渲染和多余对象分配；动效优先使用 `transform` 和 `opacity`。
+- 青绿表示输入/识别，琥珀表示推理/合成/输出；保留 `prefers-reduced-motion`。
+- 麦克风依赖 HTTPS 或 localhost，目标浏览器为支持 WebCodecs 的 Chrome/Edge。
+
+## 主要模块
+
+| 模块 | 职责 |
+|---|---|
+| `hooks/useConversation.ts` | 会话连接、事件编排与资源释放 |
+| `media/AudioCapture.ts` | AudioWorklet 采集与 16kHz PCM 上行 |
+| `media/AudioPlayer.ts` | 24kHz PCM 排期和播放进度 |
+| `media/VideoRenderer.ts` | H.264 WebCodecs 解码与 Canvas 呈现 |
+| `media/SyncClock.ts` | 以音频 PTS 驱动视频同步 |
+| `packages/shared` | 协议类型、framing 和传输抽象 |
+
+更完整的结构与传输决策见[系统架构规格](../architecture/system-specification.md)。本地运行方式见 [`web/client/README.md`](../../web/client/README.md)。
+
+## 变更检查
+
+前端或共享 TypeScript 变更至少运行 `pnpm typecheck`；依赖、CSS、Vite 或构建链变更再运行 `pnpm build`。协议字段或媒体 framing 变更还必须同步 [`shared/schemas/`](../../shared/schemas/)、后端处理和两端测试。

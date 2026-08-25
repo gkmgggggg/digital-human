@@ -13,4 +13,4 @@
 ```
 
 **不要用 `--tensor-parallel-size 2`**：4090 无 NVLink，跨卡走 PCIe，TP 通信开销吃掉收益。
-14B-AWQ 约 10G，单卡放得下。详见 `docs/02` §2。
+14B-AWQ 约 10G，单卡放得下。详见[本地服务器部署方案](../../docs/guides/local-server-deployment.md) §2。

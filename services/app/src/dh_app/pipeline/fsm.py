@@ -1,6 +1,6 @@
 """会话状态机。
 
-状态转换见 docs/00 §5.3。状态是前端 UI 的唯一依据，
+状态转换见 plans/technical-roadmap.md §5.3。状态是前端 UI 的唯一依据，
 每次变更都必须推送到控制通道，否则界面会与实际不符。
 """
 from __future__ import annotations

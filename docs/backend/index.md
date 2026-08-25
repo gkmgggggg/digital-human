@@ -1,0 +1,40 @@
+# 后端架构
+
+> 实现位置：`services/app/`  
+> 技术栈：Python 3.11、FastAPI、asyncio
+
+## 职责边界
+
+`app` 是当前实际后端，合并承载 WebSocket 网关、会话状态、流水线编排和媒体转发。`asr-svc`、`llm-svc`、`tts-svc`、`render-svc` 当前主要提供服务契约与部署说明，必须按无状态、可取消、可重启的下游设计。
+
+## 不可破坏的约束
+
+- 全链路使用异步流式 I/O，不等待上游完整输出。
+- 会话状态只由 `session.py` 和编排层持有。
+- 打断优先于媒体和推理队列；代际号隔离旧任务，所有下游均需支持 abort。
+- 媒体队列必须有界；拥塞时可丢 H.264 非关键帧，不丢音频、配置帧或关键帧。
+- HTTP 网络 chunk 不是业务帧边界，流式解析必须支持拆包与粘包。
+- 超时、异常和取消三条路径都必须释放响应、连接和后台任务。
+- 可调参数进入 `config.py` 的 `Settings`，使用 `DH_` 环境变量并同步 `.env.example`。
+
+## 主要模块
+
+| 模块 | 职责 |
+|---|---|
+| `api/ws.py` | 控制与媒体 WebSocket 入口 |
+| `session.py` | 会话数据与生命周期 |
+| `pipeline/orchestrator.py` | ASR→LLM→分句→TTS/render 流式编排 |
+| `pipeline/interrupt.py` | 打断、代际隔离与播放截断 |
+| `clients/` | 下游超时、流式解析和 abort 客户端 |
+| `media/` | framing、传输抽象和背压 |
+
+## 接口文档
+
+- [后端接口参考](api-reference.md)：app 的 HTTP/WebSocket、全部控制消息、媒体 framing，以及 ASR/LLM/TTS/render 内部流接口。
+- [`shared/schemas/`](../../shared/schemas/)：跨端和跨服务的权威协议。
+
+完整设计见[系统架构规格](../architecture/system-specification.md)，运行方式见 [`services/app/README.md`](../../services/app/README.md)。
+
+## 变更检查
+
+行为变更至少运行相关测试；涉及状态、编排、传输、framing 或打断时，在 `services/app/` 运行完整 `uv run pytest`。同时运行 `uv run ruff check .`。

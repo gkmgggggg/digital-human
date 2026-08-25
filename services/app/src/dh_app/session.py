@@ -1,6 +1,6 @@
 """会话对象与注册表。
 
-全系统唯一的有状态之处（见 docs/01）。推理服务必须保持无状态、可随时重启。
+全系统唯一的有状态之处（见 docs/backend/index.md）。推理服务必须保持无状态、可随时重启。
 """
 from __future__ import annotations
 

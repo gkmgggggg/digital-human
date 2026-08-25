@@ -2,7 +2,7 @@
  * 音视频同步时钟。
  *
  * WebRTC 靠 RTP timestamp + RTCP SR 自动完成同步，WebSocket 方案必须自己做。
- * 见 docs/04 §3.2。
+ * 见 docs/architecture/system-specification.md §3.2。
  *
  * 策略：**音频为主时钟**。音频一旦排期就必须按时播完，否则会听到爆音；
  * 视频则可以等待或丢弃 —— 人对声音断续远比对画面卡顿敏感。

@@ -1,0 +1,35 @@
+# 测试策略与验证边界
+
+本目录既是跨系统测试资产的预留位置，也是验证口径入口。当前可执行自动化测试主要位于各实现包内部；不要把空的根级目录描述成已经具备的测试能力。
+
+## 当前自动化检查
+
+| 范围 | 位置 | 命令 | 当前覆盖 |
+|---|---|---|---|
+| 后端 | `services/app/tests/` | `cd services/app && uv run pytest` | 状态机、分句、打断、framing、背压、客户端解析、编排、WebSocket |
+| 后端静态检查 | `services/app/` | `cd services/app && uv run ruff check .` | Python 风格与基础静态规则 |
+| 前端类型 | `web/` | `cd web && pnpm typecheck` | 客户端和共享包类型 |
+| 前端构建 | `web/` | `cd web && pnpm build` | Vite/CSS/依赖与生产构建 |
+
+`pnpm lint` 目前不是可用门禁，因为子包尚未配置对应脚本。
+
+## 根级测试资产
+
+- `e2e/`：预留端到端对话回归，当前没有可执行套件。
+- `latency/`：预留首帧、打断和音画同步测量，当前没有可执行套件。
+- `eval/`：预留 ASR、RAG 和对话质量评测集，当前没有评测数据。
+
+## 按变更范围选择验证
+
+| 变更 | 必做验证 |
+|---|---|
+| 后端普通行为 | 相关 pytest + Ruff |
+| 会话、编排、传输、framing、打断 | 完整 pytest + Ruff |
+| 前端或共享 TypeScript | typecheck |
+| CSS、依赖、Vite、构建配置 | typecheck + build |
+| 协议 | schema 校对 + 后端完整 pytest + 前端 typecheck/build + 两端回归测试 |
+| 首帧、背压、打断延迟 | 自动化检查 + 明确记录尚需的实机/GPU/延迟测试 |
+
+## 验证报告要求
+
+交付说明应列出实际执行的命令及结果。未运行或尚不存在的测试不得声称通过；依赖真实模型、GPU、麦克风或浏览器时，应明确环境、样本、指标口径和未覆盖风险。

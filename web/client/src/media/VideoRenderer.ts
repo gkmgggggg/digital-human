@@ -2,7 +2,7 @@
  * WebCodecs 硬解 H.264 → Canvas。
  *
  * 不用 <video> + MSE：MSE 需 fMP4 封装且内部缓冲不可控，会引入 300ms~1s 延迟。
- * WebCodecs 直接喂 NAL，延迟约 30~60ms。见 docs/04 §3.1。
+ * WebCodecs 直接喂 NAL，延迟约 30~60ms。见 docs/architecture/system-specification.md §3.1。
  */
 import { SyncClock } from './SyncClock'
 

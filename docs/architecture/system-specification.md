@@ -1,4 +1,8 @@
-# 前后端架构规格
+# 系统架构规格
+
+> 状态：当前架构基线；未实现内容均显式标注  
+> 最后复核：2026-08-25  
+> 协议权威来源：`shared/schemas/`
 
 > 定稿决策：**精简 4 服务** ｜ **WebSocket 直传（M1）→ WebRTC（M2+ 可选）** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP + SSE 内部通信**
 >
@@ -120,36 +124,31 @@ WebRTC 免费提供的同步机制，现在要自己实现。**这是本方案�
 
 ```
 services/app/
-├── pyproject.toml              # uv 管理
-├── Dockerfile
+├── pyproject.toml                  # uv 管理
 ├── src/dh_app/
-│   ├── main.py                 # FastAPI 入口
-│   ├── config.py               # Pydantic Settings
+│   ├── main.py                     # FastAPI 入口
+│   ├── config.py                   # Pydantic Settings
+│   ├── session.py                  # 会话数据与注册表
 │   ├── api/
-│   │   ├── ws.py               # WS 端点：控制通道 + 媒体通道
-│   │   ├── session.py          # 会话 CRUD
-│   │   └── admin.py            # 形象/音色/知识库管理
-│   ├── media/                  # ★ 传输抽象层，保留 WebRTC 可切换性
-│   │   ├── transport.py        # Transport 抽象接口
-│   │   ├── ws_transport.py     # WebSocket 实现（M1 使用）
-│   │   ├── rtc_transport.py    # WebRTC 实现（M2+ 预留，暂空）
-│   │   ├── framing.py          # ★ 二进制分帧：[type][pts][len][payload]
-│   │   └── inbound.py          # 上行 PCM 接收与重采样 16k
+│   │   └── ws.py                   # 控制通道 + 媒体通道
+│   ├── media/
+│   │   ├── transport.py            # Transport 抽象接口
+│   │   ├── ws_transport.py         # WebSocket 实现
+│   │   ├── framing.py              # 二进制分帧
+│   │   └── backpressure.py         # 有界队列与非关键帧驱逐
 │   ├── pipeline/
-│   │   ├── fsm.py              # 状态机 idle/listening/thinking/speaking
-│   │   ├── orchestrator.py     # ★ 流水线主循环
-│   │   ├── segmenter.py        # ★ LLM 输出分句切分
-│   │   ├── interrupt.py        # ★ 打断控制器
-│   │   └── clock.py            # 音视频同步，音频为主时钟
-│   ├── clients/                # 下游服务客户端（全 async httpx）
-│   │   ├── asr.py  llm.py  tts.py  render.py
-│   ├── rag/
-│   │   ├── retriever.py        # 召回 + 精排
-│   │   └── rewriter.py         # 查询改写
-│   ├── models/                 # Pydantic 模型，与前端 TS 类型对齐
-│   └── telemetry.py            # OTel，t0~t6 打点
-└── tests/
+│   │   ├── fsm.py                  # 会话状态机
+│   │   ├── orchestrator.py         # 流水线主循环
+│   │   ├── segmenter.py            # LLM 输出分句
+│   │   └── interrupt.py            # 打断与代际隔离
+│   ├── clients/                    # 全 async 下游客户端
+│   │   ├── common.py
+│   │   └── asr.py / llm.py / tts.py / render.py
+│   └── models/messages.py          # 控制消息模型
+└── tests/                          # 后端自动化测试
 ```
+
+RAG、管理接口、RTC 传输和 telemetry 仍是目标能力，当前仓库中没有对应完整实现。
 
 **三个核心模块**（决定项目成败）：
 
@@ -159,17 +158,7 @@ services/app/
 | `segmenter.py` | LLM 流式输出切句 | 首句 ≥6 字即切；句末标点切；≥30 字强制切 |
 | `interrupt.py` | 打断 | 独立通道，绕过所有队列；须记录已播出截断点 |
 
-推理服务统一结构：
-```
-services/{asr,tts,render}-svc/
-├── Dockerfile              # 各自 CUDA 基础镜像
-├── pyproject.toml
-├── src/
-│   ├── server.py           # FastAPI
-│   ├── engine.py           # 模型加载与推理
-│   └── schemas.py
-└── tests/
-```
+`services/{asr,tts,render}-svc/` 当前以 README、接口契约和部署说明为主，尚未形成完整推理服务骨架。
 
 ## 五、前端结构（pnpm monorepo）
 
@@ -177,29 +166,23 @@ services/{asr,tts,render}-svc/
 web/
 ├── pnpm-workspace.yaml
 ├── packages/
-│   └── shared/                 # 前端共享
-│       ├── types/              # ★ 与后端 Pydantic 对齐的 TS 类型
-│       ├── ws/                 # WebSocket 客户端 + 重连 + 二进制分帧
-│       └── transport/          # ★ 传输抽象：WsTransport（现）/ RtcTransport（预留）
+│   └── shared/src/             # 前端共享
+│       ├── types/              # 协议类型和 framing
+│       ├── ws/                 # 控制通道
+│       └── transport/          # Transport 抽象与 WsTransport
 ├── client/                     # 对话端
 │   └── src/
 │       ├── components/
-│       │   ├── AvatarStage.tsx     # 数字人舞台（<canvas>，非 <video>）
-│       │   ├── MicButton.tsx       # 麦克风 + 音量可视化
-│       │   ├── Subtitle.tsx        # 字幕流（llm.delta 逐字上屏）
-│       │   ├── StateIndicator.tsx  # idle/listening/thinking/speaking
-│       │   └── LatencyHUD.tsx      # ★ 开发用延迟浮层
+│       │   ├── AvatarStage.tsx
+│       │   ├── SignalChain.tsx
+│       │   ├── Telemetry.tsx
+│       │   ├── TranscriptBar.tsx
+│       │   └── VoiceControl.tsx
 │       ├── hooks/
-│       │   ├── useWebRTC.ts        # ★ PC 生命周期 + ICE
-│       │   ├── useMicStream.ts     # ★ getUserMedia + AEC/NS/AGC
-│       │   ├── useSignaling.ts     # WS 信令
-│       │   └── useSession.ts
-│       └── store/                  # Zustand
-└── admin/                      # 管理后台
-    └── src/pages/
-        ├── Avatars.tsx  Voices.tsx  Knowledge.tsx
-        ├── Sessions.tsx            # 会话回放与延迟分析
-        └── Settings.tsx            # VAD 阈值等运行时调参
+│       │   └── useConversation.ts
+│       ├── media/                  # 采集、播放、解码、同步
+│       └── store/session.ts        # Zustand
+└── admin/                          # M2 管理后台占位
 ```
 
 ### 前端三个必须做对的点
@@ -219,7 +202,7 @@ getUserMedia({ audio: {
 
 **②b 上行采集用 AudioWorklet，不要用 MediaRecorder** —— MediaRecorder 输出 webm/opus，带编码延迟且服务端要解码。AudioWorklet 直接拿 Float32 PCM，降采样到 16k 后发送，每包 20~40ms。
 
-**③ 静默态与说话态无缝切换**：静默循环视频**本地预加载**，不走 WebRTC。收到 `speak.start` 才切到 WebRTC 流 —— 省掉待机期的持续带宽与渲染算力。
+**③ 静默态与说话态无缝切换**：静默循环视频**本地预加载**，不走动态媒体通道。收到 `speak.start` 才切到下行视频流 —— 省掉待机期的持续带宽与渲染算力。
 
 ## 六、接口规格
 
@@ -229,8 +212,8 @@ getUserMedia({ audio: {
 
 | 通道 | 端点 | 帧类型 | 内容 |
 |---|---|---|---|
-| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.1，**无需改动** |
-| **媒体通道** | `/ws/media` | **二进制** | 上行 PCM，下行 H.264 + PCM |
+| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.2 |
+| **媒体通道** | `/ws/media/{session_id}` | **二进制** | 上行 PCM，下行 H.264 + PCM |
 
 > 为什么分两条连接：媒体通道持续高频传输，若与控制通道复用，一个大视频帧会阻塞其后的 `interrupt` 信号 —— **打断延迟会被媒体流拖垮**。这与 §6.2 `/v1/abort` 需独立连接是同一个道理。
 
@@ -241,10 +224,11 @@ getUserMedia({ audio: {
 type: 0x01 音频 PCM (s16le)
       0x02 视频 H.264 关键帧 (IDR)
       0x03 视频 H.264 非关键帧
+      0x04 视频解码器配置 (SPS/PPS)
       0x10 上行音频 PCM 16k mono
 ```
 
-首个视频帧前需下发 SPS/PPS（作为 `0x02` 的 `description` 传给 `VideoDecoder.configure()`）。
+首个视频帧前需以 `0x04` 下发 SPS/PPS，具体格式以 `shared/schemas/ws-protocol.md` 为准。
 
 ### 6.2 内部：HTTP + SSE
 
@@ -260,9 +244,9 @@ type: 0x01 音频 PCM (s16le)
 
 ### 6.3 类型对齐
 
-后端 Pydantic 模型 → 生成 OpenAPI → `openapi-typescript` 生成 TS 类型 → `web/packages/shared/types/`。
+目标链路为：后端 Pydantic 模型 → 生成 OpenAPI → `openapi-typescript` 生成 TS 类型 → `web/packages/shared/src/types/`。
 
-**CI 中校验类型未漂移**，避免前后端字段不一致。
+当前仍是手工同步类型；后续应在 CI 中校验类型未漂移，避免前后端字段不一致。
 
 ## 七、传输方案决策：为何退回 WebSocket
 
@@ -320,14 +304,15 @@ WebRTC 免费提供、**换成 WebSocket 后仍需自己实现**的：
 
 现在做这层抽象成本几乎为零，事后补会很痛。
 
-## 八、目录调整
+## 八、服务合并结果
 
-现有 `services/{gateway,orchestrator,rag-svc,llm-svc}` 合并为 `services/app/`：
+原计划中的 gateway、orchestrator 和 RAG 接入职责已收敛到 `services/app/`。当前目录为：
 
 ```
 services/
-├── app/            ★ gateway + orchestrator + rag + webrtc
+├── app/            ★ gateway + orchestrator + 媒体转发（RAG/RTC 待实现）
 ├── asr-svc/
+├── llm-svc/
 ├── tts-svc/
 └── render-svc/
 ```
@@ -356,15 +341,14 @@ proxy: {
 >
 > **解法**：配自签 HTTPS 证书，或开 Chrome 的 `--unsafely-treat-insecure-origin-as-secure=http://192.168.5.17:18080` 开发标志。生产环境必须 HTTPS。
 
-## 十、待办
+## 十、当前差距
 
-- [ ] 目录重构：合并为 4 服务
-- [ ] `services/app/` FastAPI 骨架 + 双 WS 通道（control / media）
-- [ ] **传输抽象层**（前后端各一套，保留 WebRTC 升级通道）
-- [ ] **二进制分帧协议**实现与单测
-- [ ] `web/` pnpm monorepo + shadcn/ui 初始化
-- [ ] **AudioCapture（AudioWorklet）+ AudioPlayer + VideoRenderer（WebCodecs）+ SyncClock**
-- [ ] 共享类型生成链路（OpenAPI → TS）
-- [ ] 三个推理服务的 Dockerfile（CUDA 12.1 基础镜像）
-- [ ] 开发环境 HTTPS 自签证书（解决 getUserMedia / AudioWorklet 限制）
-- [ ] 背压与丢帧策略（补偿无拥塞控制）
+FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压，以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
+
+- 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
+- ASR、TTS、render 推理服务的完整实现和 GPU 容器；
+- RAG、管理接口和 telemetry；
+- WebRTC 传输实现（仅保留抽象升级边界）；
+- 真实 GPU、浏览器端到端及延迟基线验证。
+
+具体迭代拆分应写入 [`plans/`](../../plans/index.md)，本节只记录架构能力缺口。

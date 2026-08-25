@@ -1,6 +1,8 @@
 # app — 编排与网关服务
 
-gateway + orchestrator + rag + 媒体转发。**全系统唯一有状态服务**。
+WebSocket gateway + orchestrator + 媒体转发。**全系统唯一有状态服务**；RAG 尚待实现。
+
+完整接口说明见[后端接口参考](../../docs/backend/api-reference.md)；跨端和下游权威契约位于 [`shared/schemas/`](../../shared/schemas/)。
 
 ## 已实现
 

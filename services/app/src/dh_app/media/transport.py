@@ -1,6 +1,7 @@
 """媒体传输抽象。
 
-M1 用 WebSocket，M2+ 可换 WebRTC 而不触碰 pipeline 与 UI（见 docs/04 §7.4）。
+M1 用 WebSocket，M2+ 可换 WebRTC 而不触碰 pipeline 与 UI
+（见 docs/architecture/system-specification.md §7.4）。
 现在做这层抽象成本几乎为零，事后补会很痛。
 """
 from __future__ import annotations
