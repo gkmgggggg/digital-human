@@ -276,6 +276,51 @@ app 与 TTS 同机运行时配置：
 DH_TTS_ENDPOINT=http://127.0.0.1:19003
 ```
 
+### 8.3 接入已有 dh-llm-svc
+
+恢复已创建的 vLLM 容器，并将 app 指向宿主机的 OpenAI 兼容端口：
+
+```bash
+docker start dh-llm-svc
+curl --fail http://127.0.0.1:18000/health
+
+DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1
+DH_LLM_MODEL=Qwen3-14B-AWQ
+DH_LLM_REASONING_EFFORT=none
+```
+
+### 8.4 托管 app
+
+将 `deploy/systemd/app.env.example` 复制到
+`~/.config/digital-human/app.env`，按实际下游地址调整后，用用户级 systemd 托管：
+
+```bash
+mkdir -p ~/.config/digital-human ~/.config/systemd/user
+cp deploy/systemd/app.env.example ~/.config/digital-human/app.env
+cp deploy/systemd/dh-app.service ~/.config/systemd/user/dh-app.service
+systemctl --user daemon-reload
+systemctl --user enable --now dh-app.service
+curl --fail http://127.0.0.1:18080/health
+```
+
+### 8.5 部署原生 render-svc
+
+M0 复用服务器上已验证的 MuseTalk Python 环境、权重和预处理形象，但只启动
+本仓库的原生 HTTP 服务，不启动 LiveTalking `8010` 或 WebRTC：
+
+```bash
+mkdir -p ~/.config/digital-human ~/.config/systemd/user
+cp deploy/systemd/render.env.example ~/.config/digital-human/render.env
+cp deploy/systemd/dh-render.service ~/.config/systemd/user/dh-render.service
+systemctl --user daemon-reload
+systemctl --user enable --now dh-render.service
+curl --fail http://127.0.0.1:19004/health
+```
+
+运行时输入是 24kHz s16le PCM；服务增量降采样到 16kHz 供 MuseTalk 提取音频特征，
+视频以 25fps Annex-B H.264 输出，IDR 重复携带 SPS/PPS，使前端 WebCodecs 可从
+每次发言的首帧独立起解。
+
 ## 9. 待确认清单
 
 已解决：

@@ -486,6 +486,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
   ],
   "stream": true,
   "max_tokens": 240,
+  "reasoning_effort": "none",
   "metadata": {
     "sessionId": "s_7b6fbfe2a248",
     "utteranceId": "u_4a11c07335ce"
@@ -499,6 +500,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 | `messages` | array | system prompt + 最近会话历史 |
 | `stream` | boolean | 固定为 `true` |
 | `max_tokens` | integer | `max(64, max_reply_chars × 2)` |
+| `reasoning_effort` | string | 可选；仅在 `DH_LLM_REASONING_EFFORT` 非空时发送 |
 | `metadata.sessionId` | string | 链路关联 ID |
 | `metadata.utteranceId` | string | 发言关联 ID |
 
@@ -514,6 +516,8 @@ data: [DONE]
 ```
 
 app 只读取 `choices[0].delta.content`，空 choices、无 content 和其他字段会被忽略。
+如思考模型的 reasoning 会消耗输出上限，可在服务兼容时设
+`DH_LLM_REASONING_EFFORT=none`；不需要时保持空值。
 
 ### 8.2 `POST /abort`
 

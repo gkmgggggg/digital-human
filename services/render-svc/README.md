@@ -1,16 +1,46 @@
-# render-svc ★GPU瓶颈
+# render-svc
 
-## 职责
-音驱唇形渲染 + 编码推流。静默态循环 / 说话态无缝切换。
+原生 MuseTalk 流式渲染与 NVENC H.264 编码服务。服务实现仓库定义的
+`/v1/render/stream` 和 `/v1/abort`，不启动 LiveTalking HTTP/WebRTC 服务。
 
-## 接口
-见 [`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)，字段、示例和 app 行为见[后端接口参考](../../docs/backend/api-reference.md)。
-app 已实现 PCM 流式上传、带 PTS 的 H.264 分帧消费和取消客户端。
+当前 M0 部署复用服务器上已经验证过的 MuseTalk Python 运行时、权重和预处理形象：
 
-## 依赖
-MuseTalk + CUDA + LiveKit
+- 运行时根目录：`/home/yj/projects/LiveTalking`
+- MuseTalk 权重：运行时根目录下的 `models/`
+- 默认形象：`data/avatars/musetalk_avatar1`
+- GPU：物理 GPU 0
 
-## 启动
+服务通过 `DH_RENDER_RUNTIME_ROOT` 动态加载其中的 MuseTalk 推理模块，但只暴露本仓库
+协议的 `19004` 端口，不调用 `8010`、WebRTC、LLM、ASR 或 TTS。
+
+## 开发验证
+
 ```bash
-# TODO
+uv sync --extra dev
+uv run pytest
+uv run ruff check .
+```
+
+## 服务器启动
+
+```bash
+CUDA_VISIBLE_DEVICES=0 \
+PYTHONPATH=/home/yj/projects/digital-human/services/render-svc/src \
+DH_RENDER_RUNTIME_ROOT=/home/yj/projects/LiveTalking \
+DH_RENDER_DEFAULT_AVATAR_ID=musetalk_avatar1 \
+/home/yj/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.main
+```
+
+健康检查：
+
+```bash
+curl --fail http://127.0.0.1:19004/health
+```
+
+下载依赖或模型时设置：
+
+```bash
+export HTTP_PROXY=http://192.168.5.5:8890
+export HTTPS_PROXY=http://192.168.5.5:8890
+export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 ```

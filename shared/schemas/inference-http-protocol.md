@@ -1,6 +1,6 @@
 # 推理服务 HTTP 流协议 v0.1
 
-> 状态：app 客户端已实现；ASR/TTS/render 服务端仍以契约为主<br>
+> 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
 
 本协议是 `services/app` 与无状态推理服务之间的工程契约。所有流必须支持请求取消。HTTP chunk 不等于业务帧边界，解析器必须支持任意拆包与粘包。

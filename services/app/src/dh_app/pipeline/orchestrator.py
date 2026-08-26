@@ -63,7 +63,12 @@ class PipelineOrchestrator:
         timeout = config.downstream_timeout_s
         return cls(
             ASRClient(config.asr_endpoint, timeout_s=timeout),
-            LLMClient(config.llm_endpoint, config.llm_model, timeout_s=timeout),
+            LLMClient(
+                config.llm_endpoint,
+                config.llm_model,
+                reasoning_effort=config.llm_reasoning_effort,
+                timeout_s=timeout,
+            ),
             TTSClient(config.tts_endpoint, timeout_s=timeout),
             RenderClient(config.render_endpoint, timeout_s=timeout),
             config=config,

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 
 from dh_app.clients.asr import ASRClient, AudioChunk
@@ -38,6 +40,7 @@ async def test_asr_client_uploads_framed_pcm_and_parses_sse():
 async def test_llm_client_parses_openai_stream():
     def handler(request: httpx.Request):
         assert request.url.path == "/v1/chat/completions"
+        assert json.loads(request.content)["reasoning_effort"] == "none"
         return httpx.Response(
             200,
             content=(
@@ -48,7 +51,7 @@ async def test_llm_client_parses_openai_stream():
         )
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = LLMClient("http://llm/v1", "mock", client=http)
+    client = LLMClient("http://llm/v1", "mock", reasoning_effort="none", client=http)
     out = [
         delta
         async for delta in client.stream(

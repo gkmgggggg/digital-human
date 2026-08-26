@@ -14,6 +14,8 @@
 | ASR 静态检查 | `services/asr-svc/` | `cd services/asr-svc && uv run ruff check .` | Python 风格与基础静态规则 |
 | TTS 服务 | `services/tts-svc/tests/` | `cd services/tts-svc && uv run pytest` | 请求校验、音色配置、PCM 流和 abort 注册表 |
 | TTS 静态检查 | `services/tts-svc/` | `cd services/tts-svc && uv run ruff check .` | Python 风格与基础静态规则 |
+| render 服务 | `services/render-svc/tests/` | `cd services/render-svc && uv run pytest` | 请求校验、媒体记录 framing 和流式响应生命周期 |
+| render 静态检查 | `services/render-svc/` | `cd services/render-svc && uv run ruff check .` | Python 风格与基础静态规则 |
 
 `pnpm lint` 目前不是可用门禁，因为子包尚未配置对应脚本。
 

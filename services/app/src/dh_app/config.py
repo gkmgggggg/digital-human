@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     asr_endpoint: str = "http://127.0.0.1:19001"
     llm_endpoint: str = "http://127.0.0.1:18000/v1"
     llm_model: str = "Qwen3-14B-AWQ"
+    llm_reasoning_effort: str = ""
     rag_endpoint: str = "http://127.0.0.1:19002"
     tts_endpoint: str = "http://127.0.0.1:19003"
     render_endpoint: str = "http://127.0.0.1:19004"

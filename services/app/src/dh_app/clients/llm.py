@@ -13,11 +13,13 @@ class LLMClient:
         base_url: str,
         model: str,
         *,
+        reasoning_effort: str = "",
         timeout_s: float = 30.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.base_url = base_url
         self.model = model
+        self.reasoning_effort = reasoning_effort.strip()
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout_s, trust_env=False)
 
@@ -36,6 +38,8 @@ class LLMClient:
             "max_tokens": max(64, max_chars * 2),
             "metadata": {"sessionId": session_id, "utteranceId": utterance_id},
         }
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
         try:
             async with self._client.stream(
                 "POST",

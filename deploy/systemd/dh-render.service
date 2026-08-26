@@ -1,0 +1,16 @@
+[Unit]
+Description=Digital Human native MuseTalk render service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/LiveTalking
+EnvironmentFile=%h/.config/digital-human/render.env
+ExecStart=%h/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.main
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
