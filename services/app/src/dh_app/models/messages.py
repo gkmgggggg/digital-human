@@ -1,0 +1,121 @@
+"""控制通道消息模型（ws-protocol v0.2）。
+
+这些模型是后端运行时校验来源。当前前端 TypeScript 类型仍为手工同步；
+字段变更必须同时更新 shared/schemas、前端类型和两端测试。
+"""
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from ..pipeline.fsm import State
+
+# ─────────────── 客户端 → 服务端 ───────────────
+
+
+class SessionStart(BaseModel):
+    type: Literal["session.start"] = "session.start"
+    avatarId: str = "default"
+    voiceId: str = "voice_default"
+    kbId: str = "kb_default"
+
+
+class TextInput(BaseModel):
+    """无麦场景的文本输入。"""
+
+    type: Literal["text.input"] = "text.input"
+    text: str = Field(min_length=1, max_length=500)
+
+
+class Interrupt(BaseModel):
+    type: Literal["interrupt"] = "interrupt"
+
+
+class PlaybackProgress(BaseModel):
+    """客户端回报播放进度。
+
+    打断时据此确定已播出的截断点 —— 服务端无法自行知道客户端播到哪了。
+    """
+
+    type: Literal["playback.progress"] = "playback.progress"
+    utteranceId: str
+    spokenChars: int = Field(ge=0)
+
+
+class SessionEnd(BaseModel):
+    type: Literal["session.end"] = "session.end"
+
+
+ClientMessage = Annotated[
+    SessionStart | TextInput | Interrupt | PlaybackProgress | SessionEnd,
+    Field(discriminator="type"),
+]
+
+# ─────────────── 服务端 → 客户端 ───────────────
+
+
+class SessionReady(BaseModel):
+    type: Literal["session.ready"] = "session.ready"
+    sessionId: str
+    audioSampleRate: int
+    micSampleRate: int
+
+
+class AsrPartial(BaseModel):
+    type: Literal["asr.partial"] = "asr.partial"
+    text: str
+
+
+class AsrFinal(BaseModel):
+    type: Literal["asr.final"] = "asr.final"
+    text: str
+
+
+class LlmDelta(BaseModel):
+    type: Literal["llm.delta"] = "llm.delta"
+    text: str
+
+
+class StateChanged(BaseModel):
+    type: Literal["state"] = "state"
+    value: State
+
+
+class SpeakStart(BaseModel):
+    type: Literal["speak.start"] = "speak.start"
+    utteranceId: str
+
+
+class SpeakStop(BaseModel):
+    type: Literal["speak.stop"] = "speak.stop"
+    utteranceId: str
+    reason: Literal["finished", "interrupted"]
+
+
+class ErrorCode:
+    ASR_TIMEOUT = "ASR_TIMEOUT"
+    LLM_TIMEOUT = "LLM_TIMEOUT"
+    RENDER_BUSY = "RENDER_BUSY"
+    SESSION_EXPIRED = "SESSION_EXPIRED"
+    CONTENT_BLOCKED = "CONTENT_BLOCKED"
+    BAD_MESSAGE = "BAD_MESSAGE"
+
+
+class ErrorMessage(BaseModel):
+    type: Literal["error"] = "error"
+    code: str
+    msg: str
+
+
+ServerMessage = Annotated[
+    SessionReady
+    | AsrPartial
+    | AsrFinal
+    | LlmDelta
+    | StateChanged
+    | SpeakStart
+    | SpeakStop
+    | ErrorMessage,
+    Field(discriminator="type"),
+]

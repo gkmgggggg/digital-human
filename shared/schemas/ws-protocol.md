@@ -23,7 +23,7 @@
 
 | type | 字段 | 约束/默认值 | 说明 |
 |---|---|---|---|
-| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略；默认 `avatar_default`、`voice_default`、`kb_default` | 开启会话 |
+| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略；默认 `default`、`voice_default`、`kb_default` | 开启会话 |
 | `text.input` | `text` | string，1～500 字符 | 无麦文本输入 |
 | `interrupt` | — | — | 手动打断 |
 | `playback.progress` | `utteranceId`, `spokenChars` | ID 为 string；字符数为 integer 且 ≥0 | 回报实际播放进度 |
@@ -32,7 +32,7 @@
 示例：
 
 ```json
-{"type":"session.start","avatarId":"avatar_default","voiceId":"voice_default","kbId":"kb_default"}
+{"type":"session.start","avatarId":"default","voiceId":"voice_default","kbId":"kb_default"}
 ```
 
 ```json

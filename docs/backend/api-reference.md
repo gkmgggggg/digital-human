@@ -120,7 +120,7 @@ ws://<host>:18080/ws/control
 ```json
 {
   "type": "session.start",
-  "avatarId": "avatar_default",
+  "avatarId": "default",
   "voiceId": "voice_default",
   "kbId": "kb_default"
 }
@@ -129,7 +129,7 @@ ws://<host>:18080/ws/control
 | 字段 | 类型 | 必填 | 默认值 |
 |---|---|---|---|
 | `type` | `session.start` | 是 | — |
-| `avatarId` | string | 否 | `avatar_default` |
+| `avatarId` | string | 否 | `default` |
 | `voiceId` | string | 否 | `voice_default` |
 | `kbId` | string | 否 | `kb_default` |
 

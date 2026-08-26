@@ -16,6 +16,10 @@ build/
 models/
 checkpoints/
 
+# `dh_app.models` is Python source, not a model-weight directory.
+!services/app/src/dh_app/models/
+!services/app/src/dh_app/models/*.py
+
 # 素材（走 MinIO，仅保留 manifest）
 assets/avatars/*
 !assets/avatars/*.manifest.json

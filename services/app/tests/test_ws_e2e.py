@@ -29,11 +29,14 @@ def test_control_handshake(client):
 
 
 def test_session_start_moves_to_listening(client):
+    from dh_app.session import registry
+
     with client.websocket_connect("/ws/control") as ws:
-        ws.receive_json()
+        sid = ws.receive_json()["sessionId"]
         ws.send_json({"type": "session.start"})
         msg = ws.receive_json()
         assert msg == {"type": "state", "value": "listening"}
+        assert registry.get(sid).avatar_id == "default"
 
 
 def test_bad_message_returns_error_not_crash(client):

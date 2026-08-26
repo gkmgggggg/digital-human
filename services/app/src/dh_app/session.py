@@ -30,7 +30,7 @@ class Turn:
 class Session:
     id: str
     control: WebSocket
-    avatar_id: str = "avatar_default"
+    avatar_id: str = "default"
     voice_id: str = "voice_default"
     kb_id: str = "kb_default"
     created_at: float = field(default_factory=time.monotonic)
