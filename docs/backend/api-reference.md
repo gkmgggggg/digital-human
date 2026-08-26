@@ -13,7 +13,8 @@
 |---|---|---|
 | `services/app` HTTP/WebSocket | 已实现并有自动化测试 | 当前可运行后端 |
 | ASR/LLM/TTS/render 客户端 | 已实现并有 mock 测试 | app 侧请求和流解析已实现 |
-| ASR/TTS/render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
+| ASR 服务端 | 协议网关、测试和容器部署已实现 | 实现位于 `services/asr-svc` |
+| TTS/render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
 | LLM 服务端 | 使用 vLLM/OpenAI 兼容服务 | 仓库只保存部署说明 |
 | RAG、管理后台 API | 未实现 | 当前没有可调用路由 |
 

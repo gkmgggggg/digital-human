@@ -53,8 +53,8 @@ flowchart LR
 
 | 服务 | 内容 | 容器 | CUDA | GPU |
 |---|---|---|---|---|
-| **app** | gateway + orchestrator + rag + 媒体转发 | 自建（CPU 镜像） | — | 仅 embedding/rerank 需少量，或走 asr-svc 卡 |
-| **asr-svc** | FunASR streaming + Silero VAD | 自建 | 12.1 | gpu1 |
+| **app** | gateway + orchestrator + rag + 媒体转发 | 自建（CPU 镜像） | — | 仅 embedding/rerank 可能需要 GPU |
+| **asr-svc** | 协议网关 + FunASR 2-pass Runtime + FSMN VAD | 自建镜像（官方依赖） | — | CPU |
 | **tts-svc** | CosyVoice 2 | 自建 | 12.1 | gpu0 |
 | **render-svc** | MuseTalk + NVENC 编码 | 自建 | **12.1** | gpu0 |
 | *vLLM* | Qwen3-14B-AWQ | **现成镜像** | 13.0 | gpu1 |
@@ -324,7 +324,7 @@ services/
 |---|---|---|
 | 前端 | **Mac 本地** | `pnpm dev`，通过 Vite proxy 连服务器 app |
 | app | Mac 或服务器 | 纯 CPU，本地开发更快 |
-| asr/tts/render | **仅服务器** | 需 GPU |
+| asr/tts/render | **仅服务器** | ASR 当前为 CPU Runtime；TTS/render 需 GPU |
 
 Mac 直连服务器服务，无需本地 GPU：
 ```ts
@@ -343,12 +343,14 @@ proxy: {
 
 ## 十、当前差距
 
-FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压，以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
+FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压、ASR 协议网关与部署，
+以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
-- ASR、TTS、render 推理服务的完整实现和 GPU 容器；
+- TTS、render 推理服务的完整实现和 GPU 容器；
 - RAG、管理接口和 telemetry；
 - WebRTC 传输实现（仅保留抽象升级边界）；
-- 真实 GPU、浏览器端到端及延迟基线验证。
+- ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；
+- TTS/render 的真实 GPU 与端到端验证。
 
 具体迭代拆分应写入 [`plans/`](../../plans/index.md)，本节只记录架构能力缺口。

@@ -58,7 +58,7 @@ GPU 0/1：NVIDIA GeForce RTX 4090 D · 24 GiB 各一 · 合计 48 GiB
 | 用途 | 占用 |
 |---|---|
 | 系统 + Docker daemon | ~4 GB |
-| ASR（FunASR 模型 + 音频缓冲） | ~4 GB |
+| ASR（FunASR ONNX Runtime + 网关） | ~4 GB |
 | LLM 主机侧（vLLM 加载/换页缓冲） | ~8 GB |
 | TTS（CosyVoice2） | ~4 GB |
 | 渲染（形象素材帧缓存，**按形象数线性增长**） | ~6 GB/形象 |
@@ -98,15 +98,17 @@ gpu0 (PCIe 4.0, 24G) — 渲染与语音，带宽敏感型
 ├── tts-svc     CosyVoice2          ~4 G
 └── 余量                            ~14 G  → 可再起 2 个渲染实例（多路并发）
 
-gpu1 (PCIe 3.0, 24G) — 认知与识别，带宽不敏感型
+gpu1 (PCIe 3.0, 24G) — 认知与检索，带宽不敏感型
 ├── llm-svc     Qwen3-14B-AWQ       ~10 G
 │               + KV Cache          ~5 G   （gpu_memory_utilization=0.85）
-├── asr-svc     FunASR streaming    ~2 G
 ├── rag-svc     BGE-M3 + reranker   ~3 G
-└── 余量                            ~4 G   （安全缓冲，勿占满）
+└── 余量                            ~6 G   （安全缓冲，勿占满）
 ```
 
-**分配理由**：渲染每帧要把画面从显存回传到主机再编码推流，PCIe 带宽是实打实的瓶颈，因此独占 gpu0。LLM 权重加载后几乎不走 PCIe，放在 PCIe 3.0 的 gpu1 上没有损失。
+ASR 当前使用 FunASR 官方 ONNX/C++ CPU Runtime，不占 GPU。i9-14900KF 足以承担首期 ASR
+并发，是否迁移到 GPU 以真实首字和 final 延迟基线决定。渲染每帧要把画面从显存回传到
+主机再编码推流，PCIe 带宽是实打实的瓶颈，因此独占 gpu0；LLM 权重加载后几乎不走
+PCIe，放在 PCIe 3.0 的 gpu1 上没有损失。
 
 ### 5.2 并发能力测算
 
@@ -207,6 +209,36 @@ docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
 
 # 5. 确认磁盘配额余量
 df -h ~ && quota -s 2>/dev/null
+```
+
+### 8.1 部署 ASR
+
+ASR 使用官方 FunASR 2-pass CPU Runtime 和本仓库协议网关，模型持久化到
+`/home/yj/models/asr`，不占用 GPU：
+
+```bash
+cd ~/projects/digital-human/services/asr-svc
+mkdir -p /home/yj/models/asr
+test -f /home/yj/models/asr/hotwords.txt || \
+  printf '# 每行格式：热词 权重\n' > /home/yj/models/asr/hotwords.txt
+ASR_PYTHON_IMAGE=zxkj/python:3.11.8-v0.0.1 \
+ASR_MODEL_DIR=/home/yj/models/asr \
+docker compose up -d --build
+docker compose ps
+curl --fail http://127.0.0.1:19001/health
+```
+
+首次启动需要下载模型。用以下命令观察进度和诊断失败：
+
+```bash
+docker compose logs -f funasr-runtime
+docker compose logs --tail=200 asr-svc
+```
+
+app 与 ASR 同机运行时配置：
+
+```bash
+DH_ASR_ENDPOINT=http://127.0.0.1:19001
 ```
 
 ## 9. 待确认清单

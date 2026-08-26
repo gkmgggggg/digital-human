@@ -10,6 +10,8 @@
 | 后端静态检查 | `services/app/` | `cd services/app && uv run ruff check .` | Python 风格与基础静态规则 |
 | 前端类型 | `web/` | `cd web && pnpm typecheck` | 客户端和共享包类型 |
 | 前端构建 | `web/` | `cd web && pnpm build` | Vite/CSS/依赖与生产构建 |
+| ASR 服务 | `services/asr-svc/tests/` | `cd services/asr-svc && uv run pytest` | PCM 拆包/粘包、结果映射、VAD、abort 与桥接生命周期 |
+| ASR 静态检查 | `services/asr-svc/` | `cd services/asr-svc && uv run ruff check .` | Python 风格与基础静态规则 |
 
 `pnpm lint` 目前不是可用门禁，因为子包尚未配置对应脚本。
 

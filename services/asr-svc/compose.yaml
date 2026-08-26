@@ -1,0 +1,55 @@
+services:
+  funasr-runtime:
+    build:
+      context: ./runtime
+      args:
+        PYTHON_IMAGE: ${ASR_PYTHON_IMAGE:-python:3.11-slim-bookworm}
+        HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
+        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
+        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+    image: dh/funasr-runtime:1.4.3
+    container_name: dh-funasr-runtime
+    volumes:
+      - ${ASR_MODEL_DIR:-./runtime-resources/models}:/workspace/models
+    environment:
+      HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
+      HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
+      NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+    cpus: 8
+    mem_limit: 6g
+    memswap_limit: 6g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 10s
+      timeout: 3s
+      start_period: 180s
+      retries: 12
+
+  asr-svc:
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${ASR_PYTHON_IMAGE:-python:3.11-slim-bookworm}
+        HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
+        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
+        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+    image: dh/asr-svc:0.1.0
+    container_name: dh-asr-svc
+    environment:
+      DH_ASR_BACKEND_WS_URL: ws://funasr-runtime:10095
+      DH_ASR_MAX_RECORD_BYTES: "1048576"
+      DH_ASR_HOTWORDS_PATH: /app/config/hotwords.txt
+      DH_ASR_VAD_FRAME_MS: "20"
+      DH_ASR_VAD_START_FRAMES: "6"
+      DH_ASR_VAD_END_FRAMES: "10"
+    ports:
+      - "19001:9001"
+    volumes:
+      - ${ASR_MODEL_DIR:-./runtime-resources/models}/hotwords.txt:/app/config/hotwords.txt:ro
+    depends_on:
+      funasr-runtime:
+        condition: service_healthy
+    mem_limit: 512m
+    memswap_limit: 512m
+    restart: unless-stopped
