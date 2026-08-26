@@ -14,7 +14,7 @@ digital-human/
 │   ├── app/                  当前实际后端
 │   ├── asr-svc/              FunASR Runtime 协议网关与部署配置
 │   ├── llm-svc/              vLLM 启动参数与部署说明
-│   ├── tts-svc/              TTS 服务契约与部署占位
+│   ├── tts-svc/              CosyVoice 2 协议网关与 GPU 部署配置
 │   └── render-svc/           渲染服务契约与部署占位
 ├── web/
 │   ├── client/               React 对话客户端
@@ -37,7 +37,7 @@ digital-human/
 | `app` | HTTP/WebSocket、会话事件、上行 PCM | 控制消息、下行媒体、下游请求 | **唯一有状态服务** | 已有可测试实现 |
 | `asr-svc` | PCM 流 | VAD、partial/final 文本 | 无状态 | 网关、测试和容器部署已实现 |
 | `llm-svc` | prompt | token 流 | 推理缓存不作为业务状态 | 部署说明为主 |
-| `tts-svc` | 分句文本 | PCM chunk 流 | 无状态 | 契约和说明为主 |
+| `tts-svc` | 分句文本 | PCM chunk 流 | 无状态 | 网关、测试和容器部署已实现，待 GPU 实机验收 |
 | `render-svc` | PCM chunk | H.264 帧流 | 形象素材可常驻，业务无状态 | 契约和说明为主 |
 
 会话状态只能由 `services/app/src/dh_app/session.py` 及编排层持有。推理服务必须可取消、可重启，迟到结果由代际号隔离。

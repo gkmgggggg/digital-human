@@ -343,14 +343,15 @@ proxy: {
 
 ## 十、当前差距
 
-FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压、ASR 协议网关与部署，
+FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压、ASR/TTS 协议网关与部署，
 以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
-- TTS、render 推理服务的完整实现和 GPU 容器；
+- render 推理服务的完整实现和 GPU 容器；
 - RAG、管理接口和 telemetry；
 - WebRTC 传输实现（仅保留抽象升级边界）；
 - ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；
-- TTS/render 的真实 GPU 与端到端验证。
+- TTS 的目标 GPU 构建、首块延迟、打断释放与端到端验证；
+- render 的真实 GPU 与端到端验证。
 
 具体迭代拆分应写入 [`plans/`](../../plans/index.md)，本节只记录架构能力缺口。

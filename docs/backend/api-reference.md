@@ -2,7 +2,7 @@
 
 > 状态：当前实现基线<br>
 > 版本：app v0.1.0 / WebSocket v0.2 / 推理 HTTP v0.1<br>
-> 最后复核：2026-08-25<br>
+> 最后复核：2026-08-26<br>
 > 实现：`services/app/src/dh_app/`
 
 本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket 接口，以及 app 调用 ASR、LLM、TTS、render 的内部 HTTP 流接口。
@@ -14,7 +14,8 @@
 | `services/app` HTTP/WebSocket | 已实现并有自动化测试 | 当前可运行后端 |
 | ASR/LLM/TTS/render 客户端 | 已实现并有 mock 测试 | app 侧请求和流解析已实现 |
 | ASR 服务端 | 协议网关、测试和容器部署已实现 | 实现位于 `services/asr-svc` |
-| TTS/render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
+| TTS 服务端 | 协议网关、测试和容器部署已实现 | 目标 GPU 构建、模型输出与延迟尚待实机验证 |
+| render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
 | LLM 服务端 | 使用 vLLM/OpenAI 兼容服务 | 仓库只保存部署说明 |
 | RAG、管理后台 API | 未实现 | 当前没有可调用路由 |
 

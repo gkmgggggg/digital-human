@@ -6,9 +6,9 @@
 ## 职责边界
 
 `app` 是当前实际后端，合并承载 WebSocket 网关、会话状态、流水线编排和媒体转发。
-`asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`llm-svc`、`tts-svc`、
-`render-svc` 当前主要提供服务契约与部署说明。所有下游必须按无状态、可取消、可重启
-的方式设计。
+`asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`tts-svc` 已实现 CosyVoice 2
+协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`llm-svc` 和 `render-svc`
+当前主要提供服务契约与部署说明。所有下游必须按无状态、可取消、可重启的方式设计。
 
 ## 不可破坏的约束
 

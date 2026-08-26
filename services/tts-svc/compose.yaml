@@ -1,0 +1,40 @@
+services:
+  tts-svc:
+    build:
+      context: .
+      args:
+        PYTORCH_IMAGE: ${TTS_PYTORCH_IMAGE:-pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime}
+        COSYVOICE_COMMIT: ${TTS_COSYVOICE_COMMIT:-074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc}
+        HTTP_PROXY: ${TTS_HTTP_PROXY:-}
+        HTTPS_PROXY: ${TTS_HTTPS_PROXY:-}
+        NO_PROXY: ${TTS_NO_PROXY:-localhost,127.0.0.1,192.168.0.0/16}
+    image: dh/tts-svc:0.1.0
+    container_name: dh-tts-svc
+    environment:
+      DH_TTS_MODEL_DIR: /models/CosyVoice2-0.5B
+      DH_TTS_VOICES_PATH: /voices/voices.json
+      DH_TTS_SAMPLE_RATE: "24000"
+      DH_TTS_MAX_TEXT_CHARS: "500"
+      DH_TTS_MAX_CONCURRENCY: "1"
+      DH_TTS_QUEUE_SIZE: "4"
+      DH_TTS_FP16: "true"
+      HTTP_PROXY: ${TTS_HTTP_PROXY:-}
+      HTTPS_PROXY: ${TTS_HTTPS_PROXY:-}
+      NO_PROXY: ${TTS_NO_PROXY:-localhost,127.0.0.1,192.168.0.0/16}
+    ports:
+      - "19003:9003"
+    volumes:
+      - ${TTS_MODEL_DIR:-./runtime-resources/models}:/models
+      - ${TTS_VOICES_DIR:-./runtime-resources/voices}:/voices:ro
+      - ${TTS_CACHE_DIR:-./runtime-resources/cache}:/root/.cache/modelscope
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${TTS_GPU_DEVICE_ID:-0}"]
+              capabilities: [gpu]
+    shm_size: 2gb
+    mem_limit: 8g
+    memswap_limit: 8g
+    restart: unless-stopped

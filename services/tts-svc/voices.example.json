@@ -1,0 +1,7 @@
+{
+  "voice_default": {
+    "mode": "zero_shot",
+    "promptText": "希望你以后能够做的比我还好呦。",
+    "promptWav": "/voices/default.wav"
+  }
+}

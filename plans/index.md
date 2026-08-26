@@ -6,6 +6,7 @@
 
 - [技术方案与路线图](technical-roadmap.md)：早期总体方案、选型、里程碑、风险和待确认项；其中目标架构不代表全部已经实现。
 - [ASR 服务部署计划](asr-deployment.md)：FunASR Runtime、协议网关、目标机部署与实机验收。
+- [TTS 服务部署计划](tts-deployment.md)：CosyVoice 2 协议网关、GPU 容器、音色和实机验收。
 
 ## 新计划模板
 

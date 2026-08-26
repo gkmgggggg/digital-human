@@ -241,6 +241,41 @@ app 与 ASR 同机运行时配置：
 DH_ASR_ENDPOINT=http://127.0.0.1:19001
 ```
 
+### 8.2 部署 TTS
+
+TTS 使用 CosyVoice2-0.5B，固定绑定 GPU 0，模型、音色和 ModelScope 缓存均放在宿主机
+持久目录：
+
+```bash
+cd ~/projects/digital-human/services/tts-svc
+mkdir -p /home/yj/models/tts/modelscope-cache /home/yj/config/tts-voices
+cp voices.example.json /home/yj/config/tts-voices/voices.json
+# 将已获授权、且文本逐字匹配的参考音频放到 default.wav
+
+TTS_PYTORCH_IMAGE=zxkj/python:3.11.8-v0.0.1 \
+TTS_HTTP_PROXY=http://192.168.5.5:8890 \
+TTS_HTTPS_PROXY=http://192.168.5.5:8890 \
+TTS_NO_PROXY=localhost,127.0.0.1,192.168.5.0/24 \
+docker compose build tts-svc
+
+TTS_MODEL_DIR=/home/yj/models/tts \
+TTS_VOICES_DIR=/home/yj/config/tts-voices \
+TTS_CACHE_DIR=/home/yj/models/tts/modelscope-cache \
+TTS_GPU_DEVICE_ID=0 \
+TTS_HTTP_PROXY=http://192.168.5.5:8890 \
+TTS_HTTPS_PROXY=http://192.168.5.5:8890 \
+TTS_NO_PROXY=localhost,127.0.0.1,192.168.5.0/24 \
+docker compose up -d
+
+curl --fail http://127.0.0.1:19003/health
+```
+
+app 与 TTS 同机运行时配置：
+
+```bash
+DH_TTS_ENDPOINT=http://127.0.0.1:19003
+```
+
 ## 9. 待确认清单
 
 已解决：
