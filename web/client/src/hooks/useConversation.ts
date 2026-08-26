@@ -63,7 +63,7 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
         s.setPartial(msg.text)
         break
       case 'asr.final':
-        s.setPartial('')
+        s.setPartial(msg.text)
         break
       case 'llm.delta':
         s.appendReply(msg.text)

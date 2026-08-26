@@ -1,15 +1,15 @@
-# 推理服务 HTTP 流协议 v0.1
+# 推理服务流协议 v0.2
 
 > 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
 
-本协议是 `services/app` 与无状态推理服务之间的工程契约。所有流必须支持请求取消。HTTP chunk 不等于业务帧边界，解析器必须支持任意拆包与粘包。
+本协议是 `services/app` 与无状态推理服务之间的工程契约。所有流必须支持请求取消。ASR 使用全双工 WebSocket；其他服务使用 HTTP。HTTP chunk 和 WebSocket message 都不得被当作业务帧边界，解析器必须支持任意拆包与粘包。
 
 ## 接口总览
 
 | 服务 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|---|
-| ASR | `POST` | `/v1/asr/stream` | 自描述 PCM 记录流 | SSE |
+| ASR | `WS` | `/v1/asr/stream` | 二进制 PCM 记录 | JSON 事件消息 |
 | ASR | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | LLM | `POST` | `/v1/chat/completions` | OpenAI 兼容 JSON | OpenAI 兼容 SSE |
 | LLM | `POST` | `/v1/abort` | JSON | 响应体忽略 |
@@ -22,7 +22,7 @@
 
 ## ASR
 
-### `POST /v1/asr/stream`
+### `WS /v1/asr/stream`
 
 查询：
 
@@ -30,32 +30,27 @@
 session_id=<session-id>&sample_rate=16000&format=s16le
 ```
 
-请求头：
-
-```http
-Content-Type: application/x-dh-pcm-stream
-Accept: text/event-stream
-```
-
-请求体由连续记录组成，整数均为大端：
+连接建立后，app 持续发送二进制消息。消息内容由连续记录组成，整数均为大端；当前 app 每条消息发送一条完整记录，但服务端解析不得依赖 WebSocket message 边界：
 
 ```text
 [8B pts_us][4B payload_length][PCM payload] ...
 ```
 
-PCM 为 s16le、16kHz、单声道。响应 `data` 必须是 JSON 对象，支持：
+PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消息：
 
-```text
-event: vad.start
-data: {"type":"vad.start"}
-
-data: {"type":"asr.partial","text":"你"}
-
-data: {"type":"asr.final","text":"你好"}
-
+```json
+{"type":"input.end"}
 ```
 
-事件类型为 `vad.start`、`vad.end`、`asr.partial`、`asr.final`。JSON 的 `type` 优先于 SSE `event` 字段。
+服务端以一条 WebSocket 文本消息返回一个 JSON 事件：
+
+```json
+{"type":"vad.start"}
+{"type":"asr.partial","text":"你"}
+{"type":"asr.final","text":"你好"}
+```
+
+事件类型为 `vad.start`、`vad.end`、`asr.partial`、`asr.final`。客户端断开 WebSocket 即取消当前流；`POST /v1/abort` 保留给显式跨连接取消。
 
 ### `POST /v1/abort`
 

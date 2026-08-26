@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -9,32 +10,53 @@ from dh_app.clients.tts import TTSClient
 from dh_app.media.framing import Frame, FrameType
 
 
-async def test_asr_client_uploads_framed_pcm_and_parses_sse():
+async def test_asr_client_streams_pcm_and_receives_events_full_duplex():
+    class Connection:
+        def __init__(self):
+            self.sent = []
+            self.audio_ready = asyncio.Event()
+            self.closed = False
+
+        async def send(self, message):
+            self.sent.append(message)
+            if isinstance(message, bytes):
+                self.audio_ready.set()
+
+        async def close(self):
+            self.closed = True
+
+        def __aiter__(self):
+            return self.results()
+
+        async def results(self):
+            await self.audio_ready.wait()
+            yield '{"type":"vad.start"}'
+            yield '{"type":"asr.partial","text":"ni"}'
+            yield '{"type":"asr.final","text":"你好"}'
+
+    connection = Connection()
     seen = {}
 
-    async def handler(request: httpx.Request):
-        seen["body"] = await request.aread()
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=(
-                'event: vad.start\ndata: {"type":"vad.start"}\n\n'
-                'data: {"type":"asr.partial","text":"ni"}\n\n'
-                'data: {"type":"asr.final","text":"你好"}\n\n'
-            ).encode(),
-        )
+    async def connector(url, **kwargs):
+        seen["url"] = url
+        seen["kwargs"] = kwargs
+        return connection
 
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = ASRClient("http://asr", client=http)
+    client = ASRClient("http://asr", connector=connector)
 
     async def audio():
         yield AudioChunk(b"\x01\x02", 20_000)
+        await asyncio.Event().wait()
 
     events = [event async for event in client.stream(audio(), session_id="s1", sample_rate=16000)]
     assert [event.type for event in events] == ["vad.start", "partial", "final"]
     assert events[-1].text == "你好"
-    assert seen["body"] == (20_000).to_bytes(8, "big") + (2).to_bytes(4, "big") + b"\x01\x02"
-    await http.aclose()
+    assert connection.sent == [
+        (20_000).to_bytes(8, "big") + (2).to_bytes(4, "big") + b"\x01\x02"
+    ]
+    assert seen["url"] == "ws://asr/v1/asr/stream?session_id=s1&sample_rate=16000&format=s16le"
+    assert connection.closed is True
+    await client.close()
 
 
 async def test_llm_client_parses_openai_stream():

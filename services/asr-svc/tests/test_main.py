@@ -2,10 +2,12 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from dh_asr.config import Settings
-from dh_asr.main import StreamRegistry, _bridge_stream, _load_hotwords, create_app
+from dh_asr.main import StreamRegistry, _load_hotwords, create_app
 
 
 def settings() -> Settings:
@@ -26,37 +28,43 @@ def settings() -> Settings:
 def test_health_and_request_validation():
     client = TestClient(create_app(settings()))
     assert client.get("/health").json()["status"] == "ok"
-    response = client.post(
-        "/v1/asr/stream?session_id=s1&sample_rate=8000&format=s16le",
-        headers={"content-type": "application/x-dh-pcm-stream"},
-    )
-    assert response.status_code == 400
-    response = client.post(
-        "/v1/asr/stream?session_id=s1&sample_rate=16000&format=wav",
-        headers={"content-type": "application/x-dh-pcm-stream"},
-    )
-    assert response.status_code == 400
+    with pytest.raises(WebSocketDisconnect) as invalid_rate, client.websocket_connect(
+        "/v1/asr/stream?session_id=s1&sample_rate=8000&format=s16le"
+    ):
+        pass
+    assert invalid_rate.value.code == 1008
+    with pytest.raises(WebSocketDisconnect) as invalid_format, client.websocket_connect(
+        "/v1/asr/stream?session_id=s1&sample_rate=16000&format=wav"
+    ):
+        pass
+    assert invalid_format.value.code == 1008
 
 
-def test_duplex_endpoint_does_not_steal_request_body_chunks():
+def test_websocket_stream_returns_results_before_input_ends():
     class Connection:
         def __init__(self):
             self.sent = []
-            self.ready = asyncio.Event()
+            self.audio_ready = asyncio.Event()
+            self.input_ended = asyncio.Event()
+            self.closed = False
 
         async def send(self, message):
             self.sent.append(message)
-            if isinstance(message, str) and json.loads(message).get("is_end"):
-                self.ready.set()
+            if isinstance(message, bytes):
+                self.audio_ready.set()
+            elif json.loads(message).get("is_end"):
+                self.input_ended.set()
 
         async def close(self, **_kwargs):
-            pass
+            self.closed = True
 
         def __aiter__(self):
             return self.results()
 
         async def results(self):
-            await self.ready.wait()
+            await self.audio_ready.wait()
+            yield json.dumps({"mode": "2pass-online", "text": "你"})
+            await self.input_ended.wait()
             yield json.dumps({"mode": "2pass-offline", "text": "你好"})
             yield json.dumps({"is_end": True})
 
@@ -67,14 +75,15 @@ def test_duplex_endpoint_does_not_steal_request_body_chunks():
 
     client = TestClient(create_app(settings(), connector=connector))
     pcm = (0).to_bytes(8, "big") + (4).to_bytes(4, "big") + b"\x01\x00\x02\x00"
-    response = client.post(
-        "/v1/asr/stream?session_id=s1&sample_rate=16000&format=s16le",
-        headers={"content-type": "application/x-dh-pcm-stream"},
-        content=pcm,
-    )
-    assert response.status_code == 200
-    assert '"type":"asr.final"' in response.text
+    with client.websocket_connect(
+        "/v1/asr/stream?session_id=s1&sample_rate=16000&format=s16le"
+    ) as websocket:
+        websocket.send_bytes(pcm)
+        assert websocket.receive_json() == {"type": "asr.partial", "text": "你"}
+        websocket.send_json({"type": "input.end"})
+        assert websocket.receive_json() == {"type": "asr.final", "text": "你好"}
     assert connection.sent[1] == b"\x01\x00\x02\x00"
+    assert connection.closed is True
 
 
 def test_hotwords_file_is_loaded_per_stream(tmp_path):
@@ -95,60 +104,3 @@ async def test_abort_closes_active_backend_connection():
     connection.close.assert_awaited_once()
     await registry.unregister("s1", stream)
     assert await registry.abort("s1") is False
-
-
-async def test_bridge_stream_maps_backend_results_and_closes_connection():
-    pcm = (20_000).to_bytes(8, "big") + (4).to_bytes(4, "big") + b"\x00\x00\x00\x00"
-
-    class Request:
-        async def stream(self):
-            yield pcm[:7]
-            yield pcm[7:]
-
-    class Connection:
-        def __init__(self):
-            self.sent = []
-            self.closed = False
-            self.ready = asyncio.Event()
-
-        async def send(self, message):
-            self.sent.append(message)
-            if isinstance(message, str) and json.loads(message).get("is_end"):
-                self.ready.set()
-
-        async def close(self, **_kwargs):
-            self.closed = True
-
-        def __aiter__(self):
-            return self.results()
-
-        async def results(self):
-            await self.ready.wait()
-            yield json.dumps({"mode": "2pass-online", "text": "你"})
-            yield json.dumps({"mode": "2pass-offline", "text": "你好"})
-            yield json.dumps({"is_end": True, "is_final": True})
-
-    connection = Connection()
-
-    async def connector(*_args, **_kwargs):
-        return connection
-
-    registry = StreamRegistry()
-    output = b"".join(
-        [
-            chunk
-            async for chunk in _bridge_stream(
-                Request(),
-                session_id="s1",
-                sample_rate=16000,
-                settings=settings(),
-                registry=registry,
-                connector=connector,
-            )
-        ]
-    )
-    assert b'"type":"asr.partial"' in output
-    assert '"text":"你好"'.encode() in output
-    assert connection.sent[1] == b"\x00\x00\x00\x00"
-    assert connection.closed is True
-    assert registry.count == 0

@@ -2,9 +2,9 @@
 
 ## 职责
 
-接收 app 的自描述 PCM 记录流，转发给 FunASR 官方 2-pass Runtime，并输出 VAD、partial
-和 final SSE 事件。网关不保存可跨请求恢复的业务会话状态；断连和 abort 会关闭对应的
-FunASR WebSocket。
+通过全双工 WebSocket 接收 app 的自描述 PCM 记录流，转发给 FunASR 官方 2-pass Runtime，
+并实时输出 VAD、partial 和 final JSON 事件。网关不保存可跨请求恢复的业务会话状态；
+断连和 abort 会关闭对应的 FunASR WebSocket。
 
 协议见 [`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)，
 字段、示例和 app 行为见[后端接口参考](../../docs/backend/api-reference.md)。
@@ -16,6 +16,9 @@ FunASR WebSocket。
 - offline 纠错结果：`asr.final`；
 - VAD：网关快速能量检测负责及时发出控制事件，FunASR FSMN VAD 负责最终断句；
 - ITN：FunASR 请求默认开启。
+
+使用单条 WebSocket 是协议要求：HTTP/1.1 客户端通常要等流式请求体结束后才开始交付响应，
+无法承载持续麦克风上传期间的实时 partial/final。
 
 选择 CPU Runtime 可把两张 GPU 留给 LLM、TTS 和渲染；服务端把同步推理放入受限线程池，
 避免阻塞 WebSocket 事件循环。是否迁移到 GPU 版需以实测首字/最终结果延迟为依据。

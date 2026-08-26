@@ -63,12 +63,11 @@ class ASREvent:
     type: EventType
     text: str = ""
 
-    def encode_sse(self) -> bytes:
+    def as_dict(self) -> dict[str, str]:
         payload: dict[str, str] = {"type": self.type}
         if self.text:
             payload["text"] = self.text
-        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        return f"event: {self.type}\ndata: {data}\n\n".encode()
+        return payload
 
 
 class FastEnergyVAD:

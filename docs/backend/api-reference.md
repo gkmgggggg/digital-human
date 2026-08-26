@@ -5,7 +5,7 @@
 > 最后复核：2026-08-26<br>
 > 实现：`services/app/src/dh_app/`
 
-本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket 接口，以及 app 调用 ASR、LLM、TTS、render 的内部 HTTP 流接口。
+本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
 
 ## 1. 实现状态与约定
 
@@ -47,7 +47,7 @@ OpenAPI 只能描述当前 HTTP 路由，因此 `/openapi.json` 不包含 WebSoc
 
 | 服务 | 方法 | 路径 | 流方向 |
 |---|---|---|---|
-| ASR | `POST` | `/v1/asr/stream` | PCM 请求流 → SSE 事件流 |
+| ASR | `WS` | `/v1/asr/stream` | PCM 二进制消息 ↔ JSON 事件消息 |
 | ASR | `POST` | `/v1/abort` | 取消请求 |
 | LLM | `POST` | `/v1/chat/completions` | JSON → OpenAI SSE token 流 |
 | LLM | `POST` | `/v1/abort` | 取消请求 |
@@ -392,8 +392,9 @@ sequenceDiagram
     C->>A: session.start
     A-->>C: state(listening)
     C->>A: MIC_AUDIO frames
-    A->>S: POST /v1/asr/stream (PCM records)
-    S-->>A: asr.partial / asr.final SSE
+    A->>S: WS /v1/asr/stream
+    A->>S: binary PCM records
+    S-->>A: asr.partial / asr.final JSON
     A-->>C: asr.partial / asr.final
     A-->>C: state(thinking)
     A->>L: POST /v1/chat/completions
@@ -413,7 +414,7 @@ sequenceDiagram
 
 默认基址：`DH_ASR_ENDPOINT=http://127.0.0.1:19001`
 
-### 7.1 `POST /v1/asr/stream`
+### 7.1 `WS /v1/asr/stream`
 
 查询参数：
 
@@ -423,14 +424,7 @@ sequenceDiagram
 | `sample_rate` | integer | 默认 16000 | 必填 |
 | `format` | string | `s16le` | 必填，当前只支持该值 |
 
-请求头：
-
-```http
-Content-Type: application/x-dh-pcm-stream
-Accept: text/event-stream
-```
-
-请求体是连续自描述记录，不可用 HTTP chunk 边界代替记录边界：
+连接建立后，app 发送二进制消息。内容是连续自描述记录，不可用 WebSocket message 边界代替记录边界：
 
 ```text
 [8B pts_us][4B payload_length][PCM payload] ...
@@ -438,16 +432,15 @@ Accept: text/event-stream
 
 整数为大端序。PCM 为 s16le、16kHz、单声道。
 
-响应为 SSE。每个事件的 `data` 必须是 JSON 对象：
+当前 app 每条消息发送一条完整记录。输入自然结束时发送文本控制消息
+`{"type":"input.end"}`。客户端断开连接时服务端立即关闭对应 FunASR 流。
 
-```text
-event: vad.start
-data: {"type":"vad.start"}
+服务端每条 WebSocket 文本消息包含一个 JSON 事件：
 
-data: {"type":"asr.partial","text":"你好"}
-
-data: {"type":"asr.final","text":"你好，请介绍一下"}
-
+```json
+{"type":"vad.start"}
+{"type":"asr.partial","text":"你好"}
+{"type":"asr.final","text":"你好，请介绍一下"}
 ```
 
 支持的 `type`：
@@ -459,7 +452,7 @@ data: {"type":"asr.final","text":"你好，请介绍一下"}
 | `asr.partial` | string | 转发为控制消息 |
 | `asr.final` | string | 转发并启动回复；空白文本忽略 |
 
-事件名可放在 SSE `event:` 字段；若 JSON 中有 `type`，以 JSON 为准。未知事件被忽略，非对象 JSON 被视为协议错误。
+未知事件被忽略，非对象 JSON 被视为协议错误。
 
 ### 7.2 `POST /v1/abort`
 

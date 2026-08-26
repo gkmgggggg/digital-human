@@ -3,16 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import websockets
-from fastapi import FastAPI, HTTPException, Query, Request
-from starlette.responses import Response
-from starlette.types import Receive, Scope, Send
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import ClientConnection
 
 from .config import Settings
@@ -20,48 +18,6 @@ from .protocol import ASREvent, FastEnergyVAD, FunASRResultMapper, PCMRecordPars
 
 log = logging.getLogger("dh_asr")
 BackendConnector = Callable[..., Any]
-_DONE = object()
-
-
-class DuplexStreamingResponse(Response):
-    """Stream a response without racing Starlette's disconnect reader.
-
-    The normal StreamingResponse listens for ``http.disconnect`` while the body
-    iterator is running.  This endpoint must read the request body at the same
-    time, so that second reader can consume PCM chunks before ``request.stream``
-    sees them.  The request upload is the sole ASGI receive consumer here.
-    """
-
-    body_iterator: AsyncIterator[bytes]
-
-    def __init__(
-        self,
-        body_iterator: AsyncIterator[bytes],
-        *,
-        media_type: str,
-        headers: dict[str, str] | None = None,
-    ) -> None:
-        self.body_iterator = body_iterator
-        self.status_code = 200
-        self.media_type = media_type
-        self.background = None
-        self.init_headers(headers)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await send(
-            {
-                "type": "http.response.start",
-                "status": self.status_code,
-                "headers": self.raw_headers,
-            }
-        )
-        async for chunk in self.body_iterator:
-            await send({"type": "http.response.body", "body": chunk, "more_body": True})
-        await send({"type": "http.response.body", "body": b"", "more_body": False})
-        if self.background is not None:
-            await self.background()
-
-
 @dataclass(slots=True)
 class ActiveStream:
     connection: ClientConnection
@@ -117,33 +73,38 @@ def create_app(
             "activeStreams": registry.count,
         }
 
-    @app.post("/v1/asr/stream")
+    @app.websocket("/v1/asr/stream")
     async def asr_stream(
-        request: Request,
+        websocket: WebSocket,
         session_id: str = Query(min_length=1, max_length=128),
         sample_rate: int = Query(),
         format: str = Query(),
-    ) -> DuplexStreamingResponse:
+    ) -> None:
         if sample_rate != 16000:
-            raise HTTPException(400, "sample_rate must be 16000")
+            await websocket.close(code=1008, reason="sample_rate must be 16000")
+            return
         if format != "s16le":
-            raise HTTPException(400, "format must be s16le")
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
-        if content_type != "application/x-dh-pcm-stream":
-            raise HTTPException(415, "content-type must be application/x-dh-pcm-stream")
+            await websocket.close(code=1008, reason="format must be s16le")
+            return
 
-        return DuplexStreamingResponse(
-            _bridge_stream(
-                request,
+        await websocket.accept()
+        try:
+            await _bridge_websocket(
+                websocket,
                 session_id=session_id,
                 sample_rate=sample_rate,
                 settings=config,
                 registry=registry,
                 connector=connector,
-            ),
-            media_type="text/event-stream",
-            headers={"cache-control": "no-cache", "x-accel-buffering": "no"},
-        )
+            )
+            with suppress(RuntimeError, WebSocketDisconnect):
+                await websocket.close(code=1000)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            log.exception("ASR WebSocket stream failed for session %s", session_id)
+            with suppress(RuntimeError, WebSocketDisconnect):
+                await websocket.close(code=1011, reason="ASR stream failed")
 
     @app.post("/v1/abort")
     async def abort(payload: dict[str, object]) -> dict[str, bool]:
@@ -155,16 +116,15 @@ def create_app(
     return app
 
 
-async def _bridge_stream(
-    request: Request,
+async def _bridge_websocket(
+    websocket: WebSocket,
     *,
     session_id: str,
     sample_rate: int,
     settings: Settings,
     registry: StreamRegistry,
     connector: BackendConnector,
-) -> AsyncIterator[bytes]:
-    queue: asyncio.Queue[ASREvent | object | BaseException] = asyncio.Queue()
+) -> None:
     connection = await connector(
         settings.backend_ws_url,
         subprotocols=["binary"],
@@ -174,9 +134,18 @@ async def _bridge_stream(
         max_size=1024 * 1024,
     )
     active = ActiveStream(connection=connection, aborted=asyncio.Event())
-    await registry.register(session_id, active)
+    try:
+        await registry.register(session_id, active)
+    except Exception:
+        await connection.close()
+        raise
+    send_lock = asyncio.Lock()
 
-    async def upload() -> None:
+    async def send_event(event: ASREvent) -> None:
+        async with send_lock:
+            await websocket.send_json(event.as_dict())
+
+    async def upload() -> bool:
         parser = PCMRecordParser(settings.max_record_bytes)
         vad = FastEnergyVAD(
             sample_rate=sample_rate,
@@ -200,18 +169,31 @@ async def _bridge_stream(
             "hotwords": _load_hotwords(settings.hotwords_path),
         }
         await connection.send(json.dumps(start, ensure_ascii=False))
-        async for data in request.stream():
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return False
             if active.aborted.is_set():
-                return
+                return False
+            data = message.get("bytes")
+            text = message.get("text")
+            if data is None:
+                try:
+                    control = json.loads(text or "")
+                except json.JSONDecodeError as exc:
+                    raise ValueError("invalid ASR WebSocket control JSON") from exc
+                if control != {"type": "input.end"}:
+                    raise ValueError("unknown ASR WebSocket control message")
+                parser.finish()
+                for event in vad.finish():
+                    await send_event(event)
+                await connection.send(json.dumps({"is_speaking": False, "is_end": True}))
+                return True
             for record in parser.feed(data):
                 for event in vad.feed(record.payload):
-                    await queue.put(event)
+                    await send_event(event)
                 if record.payload:
                     await connection.send(record.payload)
-        parser.finish()
-        for event in vad.finish():
-            await queue.put(event)
-        await connection.send(json.dumps({"is_speaking": False, "is_end": True}))
 
     async def receive() -> None:
         mapper = FunASRResultMapper()
@@ -220,35 +202,28 @@ async def _bridge_stream(
                 return
             data = json.loads(message)
             for event in mapper.map(message):
-                await queue.put(event)
+                await send_event(event)
             if isinstance(data, dict) and data.get("is_end"):
                 return
 
-    async def supervise() -> None:
-        try:
-            async with asyncio.TaskGroup() as group:
-                group.create_task(upload())
-                group.create_task(receive())
-        except ExceptionGroup as exc:
-            errors = list(exc.exceptions)
-            if errors and not active.aborted.is_set():
-                await queue.put(errors[0])
-        finally:
-            await queue.put(_DONE)
-
-    supervisor = asyncio.create_task(supervise(), name=f"asr-bridge-{session_id}")
+    uploader = asyncio.create_task(upload(), name=f"asr-upload-{session_id}")
+    receiver = asyncio.create_task(receive(), name=f"asr-receive-{session_id}")
     try:
-        while True:
-            item = await queue.get()
-            if item is _DONE:
-                break
-            if isinstance(item, BaseException):
-                raise item
-            yield item.encode_sse()
+        done, _ = await asyncio.wait({uploader, receiver}, return_when=asyncio.FIRST_COMPLETED)
+        if receiver in done:
+            receiver.result()
+            uploader.cancel()
+        else:
+            input_ended = uploader.result()
+            if input_ended:
+                await receiver
+            else:
+                receiver.cancel()
     finally:
-        supervisor.cancel()
-        with suppress(asyncio.CancelledError):
-            await supervisor
+        for task in (uploader, receiver):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(uploader, receiver, return_exceptions=True)
         await connection.close()
         await registry.unregister(session_id, active)
 

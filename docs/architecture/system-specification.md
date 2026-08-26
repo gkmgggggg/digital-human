@@ -40,8 +40,8 @@ flowchart LR
         A4[媒体分帧 + 时钟对齐]
     end
 
-    A -- "HTTP chunked<br/>PCM上行" --> ASR[asr-svc]
-    ASR -- "SSE<br/>partial/final" --> A
+    A -- "WebSocket binary<br/>PCM上行" --> ASR[asr-svc]
+    ASR -- "WebSocket JSON<br/>partial/final" --> A
     A -- "HTTP<br/>OpenAI 兼容" --> LLM[vLLM]
     LLM -- "SSE token 流" --> A
     A -- "HTTP<br/>分句文本" --> TTS[tts-svc]
@@ -234,7 +234,7 @@ type: 0x01 音频 PCM (s16le)
 
 | 调用 | 方法 | 流式方式 |
 |---|---|---|
-| `app → asr-svc` | `POST /v1/asr/stream` | 请求体 chunked 上传 PCM，响应 **SSE** 推 partial/final |
+| `app ↔ asr-svc` | `WS /v1/asr/stream` | 二进制 PCM 上行，JSON partial/final 下行，单连接全双工 |
 | `app → vLLM` | `POST /v1/chat/completions` | **SSE**（OpenAI 兼容），`stream=true` |
 | `app → tts-svc` | `POST /v1/tts/stream` | 响应 **chunked** 二进制 PCM 块 |
 | `app → render-svc` | `POST /v1/render/stream` | 请求 chunked PCM，响应 **chunked** H.264 NAL |

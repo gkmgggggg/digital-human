@@ -5,7 +5,7 @@ interface SessionStore {
   sessionId: string | null
   state: SessionState
   connected: boolean
-  /** ASR 中间结果，会被后续 partial 覆盖 */
+  /** 当前用户语音字幕；partial 持续覆盖，final 保留到下一轮或会话结束 */
   partial: string
   /** 当前数字人回复的累积文本 */
   reply: string
