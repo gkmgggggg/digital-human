@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import type { SessionState } from '@dh/shared'
 import { AvatarStage } from '@/components/AvatarStage'
 import { SignalChain } from '@/components/SignalChain'
+import { SoundControl } from '@/components/SoundControl'
 import { Telemetry } from '@/components/Telemetry'
 import { TranscriptBar } from '@/components/TranscriptBar'
 import { VoiceControl } from '@/components/VoiceControl'
@@ -10,7 +11,9 @@ import { useSession } from '@/store/session'
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const { start, stop, interrupt, sendText, stats } = useConversation(canvasRef)
+  const [volume, setVolume] = useState(1)
+  const lastAudibleVolume = useRef(1)
+  const { start, stop, interrupt, sendText, stats } = useConversation(canvasRef, volume)
   const { state, connected, partial, reply, error, micLevel } = useSession()
   const [draft, setDraft] = useState('')
   const [shutter, setShutter] = useState(0)
@@ -18,6 +21,21 @@ export default function App() {
   const handleInterrupt = () => {
     interrupt()
     setShutter((n) => n + 1) // 触发一次闸门动画
+  }
+
+  const handleVolumeChange = (nextVolume: number) => {
+    setVolume(nextVolume)
+    if (nextVolume > 0) lastAudibleVolume.current = nextVolume
+  }
+
+  const handleToggleMute = () => {
+    setVolume((currentVolume) => {
+      if (currentVolume > 0) {
+        lastAudibleVolume.current = currentVolume
+        return 0
+      }
+      return lastAudibleVolume.current
+    })
   }
 
   return (
@@ -66,6 +84,9 @@ export default function App() {
         onDraft={setDraft}
         onToggle={() => void (connected ? stop() : start())}
         onInterrupt={handleInterrupt}
+        volume={volume}
+        onVolumeChange={handleVolumeChange}
+        onToggleMute={handleToggleMute}
         onSubmit={() => {
           const t = draft.trim()
           if (!t) return
@@ -122,6 +143,9 @@ function Console({
   onDraft,
   onToggle,
   onInterrupt,
+  volume,
+  onVolumeChange,
+  onToggleMute,
   onSubmit,
 }: {
   connected: boolean
@@ -131,6 +155,9 @@ function Console({
   onDraft: (v: string) => void
   onToggle: () => void
   onInterrupt: () => void
+  volume: number
+  onVolumeChange: (volume: number) => void
+  onToggleMute: () => void
   onSubmit: () => void
 }) {
   return (
@@ -141,7 +168,7 @@ function Console({
         background: 'linear-gradient(180deg, transparent, oklch(0 0 0 / 0.25))',
       }}
     >
-      <div className="flex items-center gap-7">
+      <div className="grid grid-cols-[96px_auto_minmax(0,1fr)] items-center gap-x-5 gap-y-5 lg:grid-cols-[96px_auto_190px_minmax(0,1fr)]">
         <VoiceControl active={connected} level={micLevel} onClick={onToggle} />
 
         <button
@@ -157,8 +184,14 @@ function Console({
           打断
         </button>
 
+        <SoundControl
+          volume={volume}
+          onChange={onVolumeChange}
+          onToggleMute={onToggleMute}
+        />
+
         <form
-          className="relative flex-1"
+          className="relative col-span-3 min-w-0 lg:col-span-1"
           onSubmit={(e) => {
             e.preventDefault()
             onSubmit()

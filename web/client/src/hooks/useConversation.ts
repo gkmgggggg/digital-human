@@ -20,7 +20,10 @@ import { useSession } from '@/store/session'
 
 const ORIGIN = location.origin.replace(/^http/, 'ws')
 
-export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
+export function useConversation(
+  canvasRef: React.RefObject<HTMLCanvasElement | null>,
+  playbackVolume: number,
+) {
   const control = useRef<ControlChannel | null>(null)
   const transport = useRef<WsTransport | null>(null)
   const capture = useRef<AudioCapture | null>(null)
@@ -28,8 +31,14 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
   const renderer = useRef<VideoRenderer | null>(null)
   const clock = useRef<SyncClock | null>(null)
   const audioCtx = useRef<AudioContext | null>(null)
+  const playbackVolumeRef = useRef(playbackVolume)
 
   const store = useSession
+
+  useEffect(() => {
+    playbackVolumeRef.current = playbackVolume
+    player.current?.setVolume(playbackVolume)
+  }, [playbackVolume])
 
   const handleFrame = useCallback((frame: MediaFrame) => {
     switch (frame.type) {
@@ -113,6 +122,7 @@ export function useConversation(canvasRef: React.RefObject<HTMLCanvasElement | n
       player.current = new AudioPlayer(ctx, sync, {
         sampleRate: 24000,
         jitterMs: 100,
+        volume: playbackVolumeRef.current,
         onProgress: () => {
           const st = store.getState()
           if (st.utteranceId) {

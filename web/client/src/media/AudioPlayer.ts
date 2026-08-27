@@ -10,6 +10,8 @@ export interface AudioPlayerOptions {
   sampleRate: number
   /** jitter buffer，太小卡顿太大延迟，需实测调优 */
   jitterMs?: number
+  /** 本地输出增益，0 为静音，1 为原始音量。 */
+  volume?: number
   onProgress?: (playedSamples: number) => void
 }
 
@@ -18,6 +20,7 @@ export class AudioPlayer {
   private scheduled = new Set<AudioBufferSourceNode>()
   private playedSamples = 0
   private readonly jitterSec: number
+  private readonly outputGain: GainNode
 
   constructor(
     private readonly ctx: AudioContext,
@@ -25,6 +28,9 @@ export class AudioPlayer {
     private readonly opts: AudioPlayerOptions,
   ) {
     this.jitterSec = (opts.jitterMs ?? 100) / 1000
+    this.outputGain = ctx.createGain()
+    this.outputGain.gain.value = clampVolume(opts.volume ?? 1)
+    this.outputGain.connect(ctx.destination)
   }
 
   /** 已播出的音频时长（秒），用于回报播放进度。 */
@@ -55,7 +61,7 @@ export class AudioPlayer {
 
     const src = this.ctx.createBufferSource()
     src.buffer = buf
-    src.connect(this.ctx.destination)
+    src.connect(this.outputGain)
     src.start(this.nextTimeSec)
     this.scheduled.add(src)
     src.onended = () => {
@@ -65,6 +71,18 @@ export class AudioPlayer {
     }
 
     this.nextTimeSec += buf.duration
+  }
+
+  /**
+   * 调节播放图的最终增益，不停止或重排已排期的音频。
+   * 短斜坡可避免滑杆和静音切换时的增益瞬变爆音。
+   */
+  setVolume(volume: number): void {
+    const gain = this.outputGain.gain
+    const now = this.ctx.currentTime
+    gain.cancelScheduledValues(now)
+    gain.setValueAtTime(gain.value, now)
+    gain.linearRampToValueAtTime(clampVolume(volume), now + 0.015)
   }
 
   /**
@@ -90,4 +108,8 @@ export class AudioPlayer {
   get queuedSec(): number {
     return Math.max(0, this.nextTimeSec - this.ctx.currentTime)
   }
+}
+
+function clampVolume(volume: number): number {
+  return Math.min(1, Math.max(0, volume))
 }

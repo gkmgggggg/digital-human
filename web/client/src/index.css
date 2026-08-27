@@ -113,6 +113,67 @@
   }
 }
 
+/* 输出音量滑杆：仅更新填充比例，不参与媒体热路径。 */
+.sound-range {
+  height: 18px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.sound-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--color-out) 0 var(--sound-level),
+    var(--color-etch) var(--sound-level) 100%
+  );
+}
+
+.sound-range::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -4px;
+  appearance: none;
+  border: 1px solid var(--color-out);
+  border-radius: 50%;
+  background: var(--color-chassis);
+  box-shadow: 0 0 8px oklch(0.79 0.155 68 / 0.3);
+}
+
+.sound-range::-moz-range-track {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-etch);
+}
+
+.sound-range::-moz-range-progress {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-out);
+}
+
+.sound-range::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--color-out);
+  border-radius: 50%;
+  background: var(--color-chassis);
+  box-shadow: 0 0 8px oklch(0.79 0.155 68 / 0.3);
+}
+
+.sound-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--color-out);
+  outline-offset: 3px;
+}
+
+.sound-range:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--color-out);
+  outline-offset: 3px;
+}
+
 /* ── 动效：全部 CSS，不引入动画库 ──
    这是工程判断：页面同时在跑 WebCodecs 解码与 rAF 渲染循环，
    UI 动画必须让出主线程。所有动效走 compositor（transform/opacity）。 */

@@ -21,6 +21,7 @@
 | `SignalChain` | ★ 核心。把流水线 ASR→LLM→TTS→RND 暴露为 UI，光流方向即数据流向 |
 | `AvatarStage` | 取景器隐喻：四角标记随状态张合，三分线与中心十字，推理态扫描线 |
 | `VoiceControl` | 声波环，同心圆随输入电平实时呼吸 |
+| `SoundControl` | 输出音量滑杆与静音开关，通过 Web Audio 增益调节且不改变音频排期 |
 | `TranscriptBar` | 字幕叠在画面底部（影院/同传隐喻），非聊天气泡 |
 | `Telemetry` | 遥测常驻，含漂移条；窄屏自动收为单行 |
 
