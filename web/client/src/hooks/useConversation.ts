@@ -68,6 +68,8 @@ export function useConversation(
         iceServers.current = msg.iceServers
         break
       case 'state':
+        // 新一轮回复从 thinking 开始缓存；真正展示要等待音频主时钟推进。
+        if (msg.value === 'thinking' && s.state !== 'thinking') s.beginReply()
         s.setState(msg.value)
         break
       case 'asr.partial':
@@ -94,6 +96,8 @@ export function useConversation(
         {
           const finish = () => {
             if (store.getState().utteranceId !== msg.utteranceId) return
+            // 最后一块 PCM 已真实播完；消除语速估算造成的尾部字符误差。
+            store.getState().revealFullReply()
             control.current?.send({
               type: 'playback.finished',
               utteranceId: msg.utteranceId,
@@ -148,14 +152,16 @@ export function useConversation(
         sampleRate: 24000,
         jitterMs: 100,
         volume: playbackVolumeRef.current,
-        onProgress: () => {
+        onProgress: (playedSamples) => {
           const st = store.getState()
           if (st.utteranceId) {
-            // 播放进度回报，服务端据此确定打断截断点
+            const spokenChars = estimateSpokenChars(playedSamples / 24000, st.fullReply)
+            // 同一个实际播放进度同时驱动字幕和服务端打断截断点。
+            st.revealReply(spokenChars)
             ctrl.send({
               type: 'playback.progress',
               utteranceId: st.utteranceId,
-              spokenChars: estimateSpokenChars(player.current!.playedSec, st.reply),
+              spokenChars,
             })
           }
         },
@@ -236,5 +242,5 @@ async function waitFor<T>(get: () => T | null, timeoutMs: number): Promise<T | n
 
 /** 按已播时长估算已朗读字数。中文约 5 字/秒，M1 够用，M2 应由 TTS 回报精确边界。 */
 function estimateSpokenChars(playedSec: number, fullText: string): number {
-  return Math.min(fullText.length, Math.floor(playedSec * 5))
+  return Math.min(Array.from(fullText).length, Math.floor(playedSec * 5))
 }
