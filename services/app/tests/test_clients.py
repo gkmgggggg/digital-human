@@ -65,6 +65,10 @@ async def test_llm_client_parses_openai_stream():
         payload = json.loads(request.content)
         assert payload["reasoning_effort"] == "none"
         assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        assert payload["messages"][0]["role"] == "system"
+        assert "不得超过 120 个字符" in payload["messages"][0]["content"]
+        assert "不要输出 emoji" in payload["messages"][0]["content"]
+        assert payload["messages"][1] == {"role": "user", "content": "hi"}
         return httpx.Response(
             200,
             content=(
@@ -89,32 +93,33 @@ async def test_llm_client_parses_openai_stream():
     await http.aclose()
 
 
-async def test_llm_client_filters_inline_thinking_across_deltas():
+async def test_llm_client_appends_speech_constraints_to_existing_system_prompt():
+    original_messages = [
+        {"role": "system", "content": "你是产品顾问。"},
+        {"role": "user", "content": "介绍一下产品"},
+    ]
+
     def handler(request: httpx.Request):
-        return httpx.Response(
-            200,
-            content=(
-                'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n'
-                'data: {"choices":[{"delta":{"content":"nk>先分析。"}}]}\n\n'
-                'data: {"choices":[{"delta":{"reasoning_content":"结构化思考"}}]}\n\n'
-                'data: {"choices":[{"delta":{"content":"再判断</think>你"}}]}\n\n'
-                'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
-                "data: [DONE]\n\n"
-            ).encode(),
-        )
+        payload = json.loads(request.content)
+        system_prompt = payload["messages"][0]["content"]
+        assert system_prompt.startswith("你是产品顾问。")
+        assert "不得超过 80 个字符" in system_prompt
+        assert "TTS 难以合成" in system_prompt
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     client = LLMClient("http://llm/v1", "mock", client=http)
     out = [
         delta
         async for delta in client.stream(
-            [{"role": "user", "content": "hi"}],
+            original_messages,
             session_id="s1",
             utterance_id="u1",
-            max_chars=120,
+            max_chars=80,
         )
     ]
-    assert "".join(out) == "你好"
+    assert out == []
+    assert original_messages[0]["content"] == "你是产品顾问。"
     await http.aclose()
 
 

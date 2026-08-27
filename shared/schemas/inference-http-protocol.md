@@ -79,9 +79,9 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 ```
 
 响应为标准 SSE；app 读取 `choices[0].delta.content`，以 `data: [DONE]` 结束。
-实时通话默认通过 `DH_LLM_ENABLE_THINKING=false` 禁用模型思考。结构化
-`reasoning_content` 不进入业务链路；若兼容服务仍把思考作为
-`<think>...</think>` 写入 `content`，app 会在字幕、历史、分句和 TTS 前流式过滤。
+实时通话通过 `DH_LLM_ENABLE_THINKING=false` 禁用模型思考。app 仅处理 `content`，
+因此结构化 `reasoning_content` 和其他响应字段不会进入业务链路；客户端不再对
+`content` 执行额外的 thinking 标签过滤。
 
 ### `POST /v1/abort`
 

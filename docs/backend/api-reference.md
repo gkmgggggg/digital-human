@@ -524,7 +524,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 {
   "model": "Qwen3-14B-AWQ",
   "messages": [
-    {"role":"system","content":"你是一名简洁、自然的中文数字人助手。"},
+    {"role":"system","content":"你是一名简洁、自然的中文数字人助手。\n\n语音回复必须遵守以下要求：总长度不得超过 120 个字符（含标点）；只输出适合直接朗读的自然语言；不要输出 emoji、颜文字、Markdown、列表符号、代码、网址或其他 TTS 难以合成的内容。"},
     {"role":"user","content":"你好"}
   ],
   "stream": true,
@@ -541,7 +541,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `model` | string | `DH_LLM_MODEL` |
-| `messages` | array | system prompt + 最近会话历史 |
+| `messages` | array | system prompt（自动追加长度与可朗读性约束）+ 最近会话历史 |
 | `stream` | boolean | 固定为 `true` |
 | `max_tokens` | integer | `max(64, max_reply_chars × 2)` |
 | `chat_template_kwargs.enable_thinking` | boolean | `DH_LLM_ENABLE_THINKING`；默认 `false`，实时通话关闭思考 |
@@ -561,11 +561,13 @@ data: [DONE]
 ```
 
 app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
-`reasoning_content` 和其他字段会被忽略。实时通话默认设置
-`DH_LLM_ENABLE_THINKING=false`；若兼容服务仍在 `content` 内返回原始
-`<think>...</think>`，app 会跨 SSE delta 流式过滤，思考内容不会进入字幕、
-会话历史、分句、TTS 或口型渲染。`DH_LLM_REASONING_EFFORT=none` 可作为新版
-vLLM 的兼容补充；空值表示不发送该字段。
+`reasoning_content` 和其他字段会被忽略。实时通话设置
+`DH_LLM_ENABLE_THINKING=false`，客户端不再对 `content` 执行额外的 thinking 标签
+过滤。`DH_LLM_REASONING_EFFORT=none` 可作为新版 vLLM 的兼容补充；空值表示不发送
+该字段。LLM 客户端会根据
+`DH_MAX_REPLY_CHARS` 向 system prompt 追加语音输出约束，要求模型控制字符数，
+并避免 emoji、颜文字、Markdown、代码、网址等不适合直接交给 TTS 的内容；
+编排层仍保留字符数硬截断作为兜底。
 
 ### 8.2 `POST /abort`
 

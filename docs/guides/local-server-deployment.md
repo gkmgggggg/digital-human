@@ -292,9 +292,9 @@ DH_LLM_ENABLE_THINKING=false
 DH_LLM_REASONING_EFFORT=none
 ```
 
-实时通话以低延迟和可打断为优先，默认关闭 Qwen thinking。app 会显式传递
-`chat_template_kwargs.enable_thinking=false`，并在下游未正确分离 reasoning 时过滤
-`<think>...</think>`，避免思考内容进入字幕和语音链路。
+实时通话以低延迟和可打断为优先，关闭 Qwen thinking。app 会显式传递
+`chat_template_kwargs.enable_thinking=false`，仅消费响应中的 `content`，不再执行
+额外的 thinking 标签过滤。
 
 ### 8.4 托管 app
 

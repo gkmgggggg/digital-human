@@ -35,7 +35,7 @@ class LLMClient:
     ) -> AsyncIterator[str]:
         payload = {
             "model": self.model,
-            "messages": list(messages),
+            "messages": _with_speech_output_constraints(messages, max_chars),
             "stream": True,
             "max_tokens": max(64, max_chars * 2),
             "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
@@ -51,7 +51,6 @@ class LLMClient:
                 headers={"accept": "text/event-stream"},
             ) as response:
                 await check_response(response, "llm")
-                thinking_filter = _ThinkingContentFilter()
                 async for _, data in iter_sse_json(response, "llm"):
                     if not isinstance(data, dict):
                         continue
@@ -60,12 +59,7 @@ class LLMClient:
                         continue
                     delta = choices[0].get("delta", {}).get("content")
                     if delta:
-                        visible = thinking_filter.feed(str(delta))
-                        if visible:
-                            yield visible
-                tail = thinking_filter.flush()
-                if tail:
-                    yield tail
+                        yield str(delta)
         except ServiceError:
             raise
         except (httpx.HTTPError, TimeoutError) as exc:
@@ -85,53 +79,22 @@ class LLMClient:
             await self._client.aclose()
 
 
-class _ThinkingContentFilter:
-    """Remove raw ``<think>...</think>`` blocks across streaming delta boundaries.
-
-    Structured ``reasoning_content`` is already ignored by :class:`LLMClient`. This
-    filter is a defensive fallback for servers that return Qwen reasoning inline in
-    ``content`` instead of exposing a separate reasoning field.
-    """
-
-    _OPEN = "<think>"
-    _CLOSE = "</think>"
-
-    def __init__(self) -> None:
-        self._buffer = ""
-        self._in_thinking = False
-
-    def feed(self, delta: str) -> str:
-        self._buffer += delta
-        visible: list[str] = []
-
-        while self._buffer:
-            marker = self._CLOSE if self._in_thinking else self._OPEN
-            marker_at = self._buffer.find(marker)
-            if marker_at >= 0:
-                if not self._in_thinking:
-                    visible.append(self._buffer[:marker_at])
-                self._buffer = self._buffer[marker_at + len(marker) :]
-                self._in_thinking = not self._in_thinking
-                continue
-
-            retained = self._partial_marker_length(marker)
-            safe_end = len(self._buffer) - retained
-            if safe_end:
-                if not self._in_thinking:
-                    visible.append(self._buffer[:safe_end])
-                self._buffer = self._buffer[safe_end:]
+def _with_speech_output_constraints(
+    messages: Sequence[dict[str, str]], max_chars: int
+) -> list[dict[str, str]]:
+    """Add generation guidance for short, directly speakable replies."""
+    constraint = (
+        "语音回复必须遵守以下要求："
+        f"总长度不得超过 {max_chars} 个字符（含标点）；"
+        "只输出适合直接朗读的自然语言；"
+        "不要输出 emoji、颜文字、Markdown、列表符号、代码、网址或其他 TTS 难以合成的内容。"
+    )
+    constrained = [message.copy() for message in messages]
+    for index, message in enumerate(constrained):
+        if message.get("role") == "system":
+            content = message.get("content", "").rstrip()
+            constrained[index]["content"] = f"{content}\n\n{constraint}" if content else constraint
             break
-
-        return "".join(visible)
-
-    def flush(self) -> str:
-        visible = "" if self._in_thinking else self._buffer
-        self._buffer = ""
-        return visible
-
-    def _partial_marker_length(self, marker: str) -> int:
-        max_length = min(len(self._buffer), len(marker) - 1)
-        for length in range(max_length, 0, -1):
-            if self._buffer.endswith(marker[:length]):
-                return length
-        return 0
+    else:
+        constrained.insert(0, {"role": "system", "content": constraint})
+    return constrained
