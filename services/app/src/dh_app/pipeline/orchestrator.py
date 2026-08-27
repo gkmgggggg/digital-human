@@ -66,6 +66,7 @@ class PipelineOrchestrator:
             LLMClient(
                 config.llm_endpoint,
                 config.llm_model,
+                enable_thinking=config.llm_enable_thinking,
                 reasoning_effort=config.llm_reasoning_effort,
                 timeout_s=timeout,
             ),

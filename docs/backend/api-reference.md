@@ -479,6 +479,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
   ],
   "stream": true,
   "max_tokens": 240,
+  "chat_template_kwargs": {"enable_thinking": false},
   "reasoning_effort": "none",
   "metadata": {
     "sessionId": "s_7b6fbfe2a248",
@@ -493,6 +494,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 | `messages` | array | system prompt + 最近会话历史 |
 | `stream` | boolean | 固定为 `true` |
 | `max_tokens` | integer | `max(64, max_reply_chars × 2)` |
+| `chat_template_kwargs.enable_thinking` | boolean | `DH_LLM_ENABLE_THINKING`；默认 `false`，实时通话关闭思考 |
 | `reasoning_effort` | string | 可选；仅在 `DH_LLM_REASONING_EFFORT` 非空时发送 |
 | `metadata.sessionId` | string | 链路关联 ID |
 | `metadata.utteranceId` | string | 发言关联 ID |
@@ -508,9 +510,12 @@ data: [DONE]
 
 ```
 
-app 只读取 `choices[0].delta.content`，空 choices、无 content 和其他字段会被忽略。
-如思考模型的 reasoning 会消耗输出上限，可在服务兼容时设
-`DH_LLM_REASONING_EFFORT=none`；不需要时保持空值。
+app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
+`reasoning_content` 和其他字段会被忽略。实时通话默认设置
+`DH_LLM_ENABLE_THINKING=false`；若兼容服务仍在 `content` 内返回原始
+`<think>...</think>`，app 会跨 SSE delta 流式过滤，思考内容不会进入字幕、
+会话历史、分句、TTS 或口型渲染。`DH_LLM_REASONING_EFFORT=none` 可作为新版
+vLLM 的兼容补充；空值表示不发送该字段。
 
 ### 8.2 `POST /abort`
 

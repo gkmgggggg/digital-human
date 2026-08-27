@@ -289,8 +289,13 @@ curl --fail http://127.0.0.1:18000/health
 
 DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1
 DH_LLM_MODEL=Qwen3-14B-AWQ
+DH_LLM_ENABLE_THINKING=false
 DH_LLM_REASONING_EFFORT=none
 ```
+
+实时通话以低延迟和可打断为优先，默认关闭 Qwen thinking。app 会显式传递
+`chat_template_kwargs.enable_thinking=false`，并在下游未正确分离 reasoning 时过滤
+`<think>...</think>`，避免思考内容进入字幕和语音链路。
 
 ### 8.4 托管 app
 

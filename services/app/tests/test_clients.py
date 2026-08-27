@@ -62,7 +62,9 @@ async def test_asr_client_streams_pcm_and_receives_events_full_duplex():
 async def test_llm_client_parses_openai_stream():
     def handler(request: httpx.Request):
         assert request.url.path == "/v1/chat/completions"
-        assert json.loads(request.content)["reasoning_effort"] == "none"
+        payload = json.loads(request.content)
+        assert payload["reasoning_effort"] == "none"
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
         return httpx.Response(
             200,
             content=(
@@ -84,6 +86,35 @@ async def test_llm_client_parses_openai_stream():
         )
     ]
     assert out == ["你", "好"]
+    await http.aclose()
+
+
+async def test_llm_client_filters_inline_thinking_across_deltas():
+    def handler(request: httpx.Request):
+        return httpx.Response(
+            200,
+            content=(
+                'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n'
+                'data: {"choices":[{"delta":{"content":"nk>先分析。"}}]}\n\n'
+                'data: {"choices":[{"delta":{"reasoning_content":"结构化思考"}}]}\n\n'
+                'data: {"choices":[{"delta":{"content":"再判断</think>你"}}]}\n\n'
+                'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
+                "data: [DONE]\n\n"
+            ).encode(),
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = LLMClient("http://llm/v1", "mock", client=http)
+    out = [
+        delta
+        async for delta in client.stream(
+            [{"role": "user", "content": "hi"}],
+            session_id="s1",
+            utterance_id="u1",
+            max_chars=120,
+        )
+    ]
+    assert "".join(out) == "你好"
     await http.aclose()
 
 

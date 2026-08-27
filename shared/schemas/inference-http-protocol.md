@@ -70,6 +70,7 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
   "messages": [{"role":"user","content":"你好"}],
   "stream": true,
   "max_tokens": 240,
+  "chat_template_kwargs": {"enable_thinking": false},
   "metadata": {
     "sessionId": "s_7b6fbfe2a248",
     "utteranceId": "u_4a11c07335ce"
@@ -78,6 +79,9 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 ```
 
 响应为标准 SSE；app 读取 `choices[0].delta.content`，以 `data: [DONE]` 结束。
+实时通话默认通过 `DH_LLM_ENABLE_THINKING=false` 禁用模型思考。结构化
+`reasoning_content` 不进入业务链路；若兼容服务仍把思考作为
+`<think>...</think>` 写入 `content`，app 会在字幕、历史、分句和 TTS 前流式过滤。
 
 ### `POST /v1/abort`
 
