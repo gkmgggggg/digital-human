@@ -8,6 +8,7 @@
 - [ASR 服务部署计划](asr-deployment.md)：FunASR Runtime、协议网关、目标机部署与实机验收。
 - [TTS 服务部署计划](tts-deployment.md)：CosyVoice 2 协议网关、GPU 容器、音色和实机验收。
 - [前端声音控制](frontend-sound-control.md)：已完成的数字人输出音量、静音与恢复方案及验证边界。
+- [WebRTC 媒体迁移](webrtc-media-migration.md)：已完成的浏览器媒体 DataChannel 迁移及实机验证边界。
 
 ## 新计划模板
 

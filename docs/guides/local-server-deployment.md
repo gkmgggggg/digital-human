@@ -181,8 +181,8 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 | 端口 | 服务 | 备注 |
 |---|---|---|
 | 4000 | Grafana | **已被占用**（服务器监控） |
-| 18080 | gateway | |
-| 18081 | orchestrator | |
+| 18080/TCP | app | HTTP、控制 WebSocket、WebRTC SDP 信令 |
+| 临时 UDP 端口 | app WebRTC host candidate | 同网段直连需按 aiortc 实际 candidate 放通；受限环境优先走 TURN |
 | 19001 | asr-svc | |
 | 19002 | rag-svc | |
 | 19003 | tts-svc | |
@@ -190,7 +190,6 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 | 18000 | llm-svc (vLLM) | |
 | 16333 | qdrant | |
 | 19000 | minio | |
-| 17880 | livekit | UDP 端口段 50000-50100 需一并放通 |
 
 > 统一用 `1xxxx` 段，降低与他人服务冲突概率。部署前先 `ss -tlnp | grep 1[0-9]{4}` 核对。
 
@@ -314,7 +313,8 @@ curl --fail http://127.0.0.1:18080/health
 ### 8.5 部署原生 render-svc
 
 M0 复用服务器上已验证的 MuseTalk Python 环境、权重和预处理形象，但只启动
-本仓库的原生 HTTP 服务，不启动 LiveTalking `8010` 或 WebRTC：
+本仓库的原生 HTTP render 服务，不启动 LiveTalking `8010` 或其内置 WebRTC；浏览器 WebRTC
+统一由 app 的 aiortc 网关终结：
 
 ```bash
 mkdir -p ~/.config/digital-human ~/.config/systemd/user

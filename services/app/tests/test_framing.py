@@ -61,8 +61,8 @@ def test_droppable_only_delta():
 
 def test_is_video():
     assert FrameType.VIDEO_KEY.is_video and FrameType.VIDEO_DELTA.is_video
+    assert FrameType.VIDEO_CONFIG.is_video
     assert not FrameType.AUDIO.is_video
-    assert not FrameType.VIDEO_CONFIG.is_video
 
 
 @pytest.mark.parametrize(

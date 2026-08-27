@@ -1,11 +1,17 @@
 /**
- * 控制通道协议 v0.2 —— 与后端 dh_app/models/messages.py 一一对应。
+ * 控制通道协议 v0.3 —— 与后端 dh_app/models/messages.py 一一对应。
  *
  * 后续接入 openapi-typescript 自动生成后，本文件改为生成产物，
  * 现阶段手写以便前后端并行开发。CI 需校验二者未漂移。
  */
 
 export type SessionState = 'idle' | 'listening' | 'thinking' | 'speaking'
+
+export interface WebRTCIceServer {
+  urls: string | string[]
+  username?: string
+  credential?: string
+}
 
 // ── 客户端 → 服务端 ──
 export type ClientMessage =
@@ -17,12 +23,19 @@ export type ClientMessage =
 
 // ── 服务端 → 客户端 ──
 export type ServerMessage =
-  | { type: 'session.ready'; sessionId: string; audioSampleRate: number; micSampleRate: number }
+  | {
+      type: 'session.ready'
+      sessionId: string
+      audioSampleRate: number
+      micSampleRate: number
+      transport: 'webrtc'
+      iceServers: WebRTCIceServer[]
+    }
   | { type: 'asr.partial'; text: string }
   | { type: 'asr.final'; text: string }
   | { type: 'llm.delta'; text: string }
   | { type: 'state'; value: SessionState }
-  | { type: 'speak.start'; utteranceId: string }
+  | { type: 'speak.start'; utteranceId: string; mediaGeneration: number }
   | { type: 'speak.stop'; utteranceId: string; reason: 'finished' | 'interrupted' }
   | { type: 'error'; code: ErrorCode; msg: string }
 

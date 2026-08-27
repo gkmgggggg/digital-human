@@ -4,7 +4,7 @@
 
     [1B type][8B pts_us][4B length][payload...]
 
-协议定义见 shared/schemas/ws-protocol.md v0.2。
+协议定义见 shared/schemas/ws-protocol.md v0.3。
 音频与视频共用同一时间基（音频采样时钟），这是客户端做音视频同步的前提。
 """
 from __future__ import annotations
@@ -27,13 +27,17 @@ class FrameType(IntEnum):
 
     @property
     def is_video(self) -> bool:
-        return self in (FrameType.VIDEO_KEY, FrameType.VIDEO_DELTA)
+        return self in (
+            FrameType.VIDEO_KEY,
+            FrameType.VIDEO_DELTA,
+            FrameType.VIDEO_CONFIG,
+        )
 
     @property
     def is_droppable(self) -> bool:
         """背压时可丢弃。
 
-        WebSocket 没有拥塞控制，发送缓冲积压时必须主动丢帧，否则延迟会雪崩。
+        实时传输积压时必须主动丢帧，否则延迟会雪崩。
         只丢非关键帧：丢了 IDR 会一直花屏到下个 GOP。
         """
         return self is FrameType.VIDEO_DELTA

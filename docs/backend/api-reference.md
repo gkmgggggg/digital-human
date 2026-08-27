@@ -1,17 +1,17 @@
 # 后端接口参考
 
 > 状态：当前实现基线<br>
-> 版本：app v0.1.0 / WebSocket v0.2 / 推理 HTTP v0.1<br>
-> 最后复核：2026-08-26<br>
+> 版本：app v0.1.0 / 浏览器传输 v0.3 / 推理 HTTP v0.1<br>
+> 最后复核：2026-08-27<br>
 > 实现：`services/app/src/dh_app/`
 
-本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
+本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket/WebRTC 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
 
 ## 1. 实现状态与约定
 
 | 范围 | 状态 | 说明 |
 |---|---|---|
-| `services/app` HTTP/WebSocket | 已实现并有自动化测试 | 当前可运行后端 |
+| `services/app` HTTP/WebSocket/WebRTC | 已实现并有自动化测试 | 当前可运行后端；WebRTC 待真实网络验收 |
 | ASR/LLM/TTS/render 客户端 | 已实现并有 mock 测试 | app 侧请求和流解析已实现 |
 | ASR 服务端 | 协议网关、测试和容器部署已实现 | 实现位于 `services/asr-svc` |
 | TTS 服务端 | 协议网关、测试和容器部署已实现 | 目标 GPU 构建、模型输出与延迟尚待实机验证 |
@@ -21,7 +21,7 @@
 
 接口字段的权威契约仍是：
 
-- 浏览器双通道协议：[`shared/schemas/ws-protocol.md`](../../shared/schemas/ws-protocol.md)
+- 浏览器控制与媒体协议：[`shared/schemas/ws-protocol.md`](../../shared/schemas/ws-protocol.md)
 - 推理服务流协议：[`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)
 - 媒体 framing：后端 `media/framing.py` 与前端 `types/framing.ts`
 
@@ -35,13 +35,13 @@
 |---|---|---|---|
 | `GET` | `/health` | 进程健康与当前会话数 | 已实现 |
 | WebSocket | `/ws/control` | 会话、状态、字幕、打断 | 已实现 |
-| WebSocket | `/ws/media/{session_id}` | 上行麦克风 PCM、下行 PCM/H.264 | 已实现 |
+| `POST` | `/api/webrtc/offer/{session_id}` | WebRTC 非 trickle SDP offer/answer | 已实现 |
 | `GET/HEAD` | `/openapi.json` | FastAPI 自动生成的 HTTP OpenAPI | 框架自动提供 |
 | `GET/HEAD` | `/docs` | Swagger UI | 框架自动提供 |
 | `GET/HEAD` | `/docs/oauth2-redirect` | Swagger UI OAuth2 回调辅助页 | 框架自动提供，当前业务未使用 OAuth2 |
 | `GET/HEAD` | `/redoc` | ReDoc | 框架自动提供 |
 
-OpenAPI 只能描述当前 HTTP 路由，因此 `/openapi.json` 不包含 WebSocket 消息和二进制 framing；完整接口应以本文及 schema 为准。
+OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完整接口应以本文及 schema 为准。
 
 ### 2.2 app 调用的内部接口
 
@@ -94,12 +94,15 @@ curl http://127.0.0.1:18080/health
 ws://<host>:18080/ws/control
 ```
 
-服务端接受连接后立即创建会话，并首先发送 `session.ready`。客户端从该消息取得 `sessionId`，再用它连接媒体通道。推荐顺序：
+服务端接受连接后立即创建会话，并首先发送 `session.ready`。客户端从该消息取得 `sessionId`
+与 ICE 配置，再完成 WebRTC SDP 协商。推荐顺序：
 
 ```text
 连接 /ws/control
   ← session.ready
-连接 /ws/media/{sessionId}
+创建 audio/video DataChannel
+POST /api/webrtc/offer/{sessionId}
+设置 SDP answer，等待 WebRTC connected
   → session.start
   ← state(listening)
   → 麦克风媒体帧或 text.input
@@ -194,7 +197,8 @@ ws://<host>:18080/ws/control
 {"type":"session.end"}
 ```
 
-当前没有 `session.ended` 确认消息。客户端发送后应主动关闭控制与媒体 WebSocket，并释放麦克风、AudioContext 和解码器。
+当前没有 `session.ended` 确认消息。客户端发送后应主动关闭控制 WebSocket、
+`RTCPeerConnection` 和 DataChannel，并释放麦克风、AudioContext 和解码器。
 
 ### 4.3 服务端 → 客户端消息
 
@@ -207,15 +211,19 @@ ws://<host>:18080/ws/control
   "type": "session.ready",
   "sessionId": "s_7b6fbfe2a248",
   "audioSampleRate": 24000,
-  "micSampleRate": 16000
+  "micSampleRate": 16000,
+  "transport": "webrtc",
+  "iceServers": []
 }
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `sessionId` | string | `s_` 前缀的会话 ID；用于媒体通道路径 |
+| `sessionId` | string | `s_` 前缀的会话 ID；用于 WebRTC 信令路径 |
 | `audioSampleRate` | integer | 下行 PCM 采样率，默认 24000 Hz |
 | `micSampleRate` | integer | 上行 PCM 采样率，默认 16000 Hz |
+| `transport` | `webrtc` | 当前固定媒体传输 |
+| `iceServers` | array | 传给 `RTCPeerConnection` 的 STUN/TURN 配置；默认空数组 |
 
 #### `state`
 
@@ -257,10 +265,11 @@ ws://<host>:18080/ws/control
 #### `speak.start`
 
 ```json
-{"type":"speak.start","utteranceId":"u_4a11c07335ce"}
+{"type":"speak.start","utteranceId":"u_4a11c07335ce","mediaGeneration":3}
 ```
 
-首个可合成分句开始处理时发送。`utteranceId` 用于关联 `playback.progress`、`speak.stop` 和内部取消请求。
+首个可合成分句开始处理时发送。`utteranceId` 用于关联播放进度和取消；
+`mediaGeneration` 指定浏览器本轮唯一允许播放的下行媒体代际。
 
 #### `speak.stop`
 
@@ -305,31 +314,53 @@ ws://<host>:18080/ws/control
 - 当前模型默认忽略未声明的额外 JSON 字段；客户端不应依赖这一行为。
 - 当前没有应用层 ack、请求序号、幂等键或重放保护。
 
-## 5. 媒体 WebSocket
+## 5. WebRTC 信令与媒体
 
-### 5.1 连接
+### 5.1 SDP 信令
 
-```text
-ws://<host>:18080/ws/media/{session_id}
+```http
+POST /api/webrtc/offer/{session_id}
+Content-Type: application/json
+
+{"type":"offer","sdp":"v=0\\r\\n..."}
 ```
 
-`session_id` 来自 `session.ready.sessionId`。会话不存在时，服务端在握手阶段关闭连接：
+`session_id` 来自 `session.ready.sessionId`。服务端创建 aiortc PeerConnection、设置远端
+offer、完成本地 ICE gathering，并返回：
 
-| WebSocket close code | reason |
-|---|---|
-| `4404` | `session not found` |
+```json
+{"type":"answer","sdp":"v=0\\r\\n..."}
+```
 
-媒体通道只发送和接收二进制消息。当前没有独立鉴权，持有 session ID 即可尝试绑定媒体连接；生产环境必须在网关层或协议层补充会话归属校验。
+未知会话返回 404，非 offer 类型返回 422，非法 SDP 返回 400。当前没有独立鉴权，持有
+session ID 即可尝试协商；生产环境必须补充会话归属校验。信令使用非 trickle ICE，浏览器
+应在 POST 前等待本地 ICE gathering 完成。
 
-### 5.2 二进制帧格式
+| 环境变量 | 默认值 | 说明 |
+|---|---:|---|
+| `DH_WEBRTC_ICE_SERVERS` | `[]` | `RTCIceServer` JSON 数组；TURN 应使用短期凭据 |
+| `DH_WEBRTC_CONNECT_TIMEOUT_S` | `10` | 两个 DataChannel 就绪超时 |
+| `DH_WEBRTC_AUDIO_QUEUE_SIZE` | `250` | 服务端音频应用队列帧数 |
+| `DH_WEBRTC_VIDEO_QUEUE_SIZE` | `120` | 服务端视频应用队列帧数 |
+| `DH_WEBRTC_AUDIO_BUFFER_BYTES` | `65536` | SCTP 音频发送缓冲高水位 |
+| `DH_WEBRTC_VIDEO_BUFFER_BYTES` | `524288` | SCTP 视频发送缓冲高水位 |
 
-每条 WebSocket 二进制消息必须恰好包含一个完整业务帧：
+### 5.2 DataChannel 与二进制帧格式
+
+PeerConnection 包含两个由浏览器创建的部分可靠有序 DataChannel：`audio` 双向传输 PCM，
+`video` 仅下行传输 H.264。每条上行二进制消息包含一个基础帧：
 
 ```text
 [1B type][8B pts_us][4B length][payload]
 ```
 
-所有整数使用大端序，无填充。头部固定 13 字节。
+下行消息在基础帧前增加 4 字节大端 `media_generation`：
+
+```text
+[4B media_generation][1B type][8B pts_us][4B length][payload]
+```
+
+所有整数使用大端序，无填充。基础头部固定 13 字节，下行封装头共 17 字节。
 
 | 偏移 | 长度 | 字段 | 类型/约束 |
 |---:|---:|---|---|
@@ -338,17 +369,18 @@ ws://<host>:18080/ws/media/{session_id}
 | 9 | 4 | `length` | 无符号 32 位 payload 长度 |
 | 13 | `length` | `payload` | 最大 8 MiB |
 
-`length` 必须与实际剩余字节数完全一致。WebSocket 边界就是业务帧边界；这与 render HTTP 响应可以任意拆包、粘包不同。
+`length` 必须与基础帧的实际 payload 字节数完全一致。DataChannel message 边界就是应用帧
+边界；这与 render HTTP 响应可以任意拆包、粘包不同。
 
 ### 5.3 帧类型
 
-| type | 方向 | payload | PTS |
+| type | 方向/通道 | payload | PTS |
 |---|---|---|---|
-| `0x01` AUDIO | 服务端→客户端 | s16le、24kHz、单声道 PCM | 会话输出时间基 |
-| `0x02` VIDEO_KEY | 服务端→客户端 | H.264 IDR | 会话输出时间基 |
-| `0x03` VIDEO_DELTA | 服务端→客户端 | H.264 非关键帧 | 会话输出时间基 |
-| `0x04` VIDEO_CONFIG | 服务端→客户端 | 解码器配置 SPS/PPS | 当前固定为 0 |
-| `0x10` MIC_AUDIO | 客户端→服务端 | s16le、16kHz、单声道 PCM | 麦克风采样时间基 |
+| `0x01` AUDIO | 服务端→客户端 `audio` | s16le、24kHz、单声道 PCM | 会话输出时间基 |
+| `0x02` VIDEO_KEY | 服务端→客户端 `video` | H.264 IDR | 会话输出时间基 |
+| `0x03` VIDEO_DELTA | 服务端→客户端 `video` | H.264 非关键帧 | 会话输出时间基 |
+| `0x04` VIDEO_CONFIG | 服务端→客户端 `video` | 解码器配置 SPS/PPS | 当前固定为 0 |
+| `0x10` MIC_AUDIO | 客户端→服务端 `audio` | s16le、16kHz、单声道 PCM | 麦克风采样时间基 |
 
 客户端上行只允许 `0x10`。格式错误、长度错误、未知类型或其他方向的帧会被记录并忽略，连接保持存活。当前服务端不会进一步校验上行 PCM 是否确为 16kHz、单声道或 20ms 对齐。
 
@@ -360,9 +392,12 @@ ws://<host>:18080/ws/media/{session_id}
 - render 返回相对当前分句的 PTS，app 加上分句音频起点后再发送给浏览器。
 - 长会话中应使用整数/BigInt 处理 64 位 PTS，避免浮点累计漂移。
 
-### 5.5 背压
+### 5.5 背压与打断隔离
 
-下行发送队列默认容量为 120 帧，软阈值 30、硬阈值 90。超过软阈值后可以丢弃 `VIDEO_DELTA`；音频、视频配置和关键帧不主动丢弃。队列已满时会优先驱逐最旧的非关键帧；若无可驱逐帧，当前待入帧仍可能被拒绝，因此生产验收必须观察拥塞和音频连续性。
+音频和视频发送队列默认分别为 250/120 帧，视频软阈值 30、硬阈值 90。超过软阈值后
+可以丢弃 `VIDEO_DELTA`；配置和关键帧不主动丢弃。队列满且无可驱逐帧时，新帧可能被
+拒绝。打断会清空应用队列并推进媒体代际；客户端只播放 `speak.start.mediaGeneration`
+对应帧，因此已经进入 SCTP 缓冲的旧媒体也不会串入下一轮。
 
 ### 5.6 Python 编码示例
 
@@ -387,11 +422,13 @@ sequenceDiagram
     participant R as render
 
     C->>A: WS /ws/control
-    A-->>C: session.ready(sessionId, sample rates)
-    C->>A: WS /ws/media/{sessionId}
+    A-->>C: session.ready(sessionId, sample rates, ICE servers)
+    C->>A: POST WebRTC SDP offer
+    A-->>C: SDP answer
+    C->>A: audio/video DataChannel open
     C->>A: session.start
     A-->>C: state(listening)
-    C->>A: MIC_AUDIO frames
+    C->>A: audio DC: MIC_AUDIO frames
     A->>S: WS /v1/asr/stream
     A->>S: binary PCM records
     S-->>A: asr.partial / asr.final JSON
@@ -400,13 +437,13 @@ sequenceDiagram
     A->>L: POST /v1/chat/completions
     L-->>A: SSE deltas
     A-->>C: llm.delta
-    A-->>C: state(speaking) + speak.start
+    A-->>C: state(speaking) + speak.start(mediaGeneration)
     A->>T: POST /v1/tts/stream
     T-->>A: PCM stream
     A->>R: POST /v1/render/stream (same PCM stream)
-    A-->>C: AUDIO frames
+    A-->>C: audio DC: AUDIO frames
     R-->>A: VIDEO_CONFIG / VIDEO frames
-    A-->>C: VIDEO_CONFIG / VIDEO frames
+    A-->>C: video DC: VIDEO_CONFIG / VIDEO frames
     A-->>C: speak.stop(finished) + state(listening)
 ```
 

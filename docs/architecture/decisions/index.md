@@ -12,6 +12,7 @@ ADR 用于记录影响多个模块、长期维护成本较高或难以逆转的�
 ## 索引
 
 - [ADR-0001：采用文档驱动开发与分层文档结构](0001-document-driven-development.md)
+- [ADR-0002：使用 WebRTC DataChannel 承载浏览器实时媒体](0002-webrtc-datachannel-media.md)
 
 ## 新建方式
 

@@ -5,7 +5,7 @@
 
 ## 职责边界
 
-`app` 是当前实际后端，合并承载 WebSocket 网关、会话状态、流水线编排和媒体转发。
+`app` 是当前实际后端，合并承载控制 WebSocket、WebRTC 信令/媒体、会话状态、流水线编排和媒体转发。
 `asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`tts-svc` 已实现 CosyVoice 2
 协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`llm-svc` 和 `render-svc`
 当前主要提供服务契约与部署说明。所有下游必须按无状态、可取消、可重启的方式设计。
@@ -24,16 +24,16 @@
 
 | 模块 | 职责 |
 |---|---|
-| `api/ws.py` | 控制与媒体 WebSocket 入口 |
+| `api/ws.py` | 控制 WebSocket 与 WebRTC SDP 信令入口 |
 | `session.py` | 会话数据与生命周期 |
 | `pipeline/orchestrator.py` | ASR→LLM→分句→TTS/render 流式编排 |
 | `pipeline/interrupt.py` | 打断、代际隔离与播放截断 |
 | `clients/` | 下游超时、流式解析和 abort 客户端 |
-| `media/` | framing、传输抽象和背压 |
+| `media/` | framing、WebRTC DataChannel 传输、媒体代际和背压 |
 
 ## 接口文档
 
-- [后端接口参考](api-reference.md)：app 的 HTTP/WebSocket、全部控制消息、媒体 framing，以及 ASR/LLM/TTS/render 内部流接口。
+- [后端接口参考](api-reference.md)：app 的 HTTP/WebSocket/WebRTC、全部控制消息、媒体 framing，以及 ASR/LLM/TTS/render 内部流接口。
 - [`shared/schemas/`](../../shared/schemas/)：跨端和跨服务的权威协议。
 
 完整设计见[系统架构规格](../architecture/system-specification.md)，运行方式见 [`services/app/README.md`](../../services/app/README.md)。

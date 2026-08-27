@@ -37,6 +37,9 @@ class FakeMedia:
     def clear(self):
         self.cleared += 1
 
+    def set_generation(self, generation):
+        self.generation = generation
+
     async def close(self):
         pass
 
@@ -150,6 +153,8 @@ async def test_text_runs_full_streaming_pipeline():
     types = [message["type"] for message in control.messages]
     assert types == ["state", "llm.delta", "state", "speak.start", "speak.stop", "state"]
     assert session.fsm.state is State.LISTENING
+    speak_start = next(message for message in control.messages if message["type"] == "speak.start")
+    assert speak_start["mediaGeneration"] == 1
     assert [(turn.role, turn.text) for turn in session.history] == [
         ("user", "介绍一下你自己"),
         ("assistant", "你好，很高兴见到你。"),

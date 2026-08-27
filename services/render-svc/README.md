@@ -1,7 +1,8 @@
 # render-svc
 
 原生 MuseTalk 流式渲染与 NVENC H.264 编码服务。服务实现仓库定义的
-`/v1/render/stream` 和 `/v1/abort`，不启动 LiveTalking HTTP/WebRTC 服务。
+`/v1/render/stream` 和 `/v1/abort`，不启动 LiveTalking HTTP/WebRTC 服务；浏览器 WebRTC
+由 `services/app` 终结。
 
 当前 M0 部署复用服务器上已经验证过的 MuseTalk Python 运行时、权重和预处理形象：
 

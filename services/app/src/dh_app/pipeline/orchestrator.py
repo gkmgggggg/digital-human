@@ -278,8 +278,12 @@ class PipelineOrchestrator:
             if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                 return
             if not started:
+                if session.media is not None:
+                    session.media.set_generation(generation)
                 await self._set_state(session, State.SPEAKING, reason="tts.first-segment")
-                await session.send(SpeakStart(utteranceId=utterance_id))
+                await session.send(
+                    SpeakStart(utteranceId=utterance_id, mediaGeneration=generation)
+                )
                 started = True
             await self._synthesize_segment(
                 session, runtime, item, utterance_id=utterance_id, generation=generation

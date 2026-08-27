@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import {
   ControlChannel,
   FrameType,
-  WsTransport,
+  RtcTransport,
   type MediaFrame,
   type ServerMessage,
 } from '@dh/shared'
@@ -18,14 +18,15 @@ import { SyncClock } from '@/media/SyncClock'
 import { VideoRenderer } from '@/media/VideoRenderer'
 import { useSession } from '@/store/session'
 
-const ORIGIN = location.origin.replace(/^http/, 'ws')
+const CONTROL_ORIGIN = location.origin.replace(/^http/, 'ws')
 
 export function useConversation(
   canvasRef: React.RefObject<HTMLCanvasElement | null>,
   playbackVolume: number,
 ) {
   const control = useRef<ControlChannel | null>(null)
-  const transport = useRef<WsTransport | null>(null)
+  const transport = useRef<RtcTransport | null>(null)
+  const iceServers = useRef<RTCIceServer[]>([])
   const capture = useRef<AudioCapture | null>(null)
   const player = useRef<AudioPlayer | null>(null)
   const renderer = useRef<VideoRenderer | null>(null)
@@ -64,6 +65,7 @@ export function useConversation(
     switch (msg.type) {
       case 'session.ready':
         s.setSession(msg.sessionId)
+        iceServers.current = msg.iceServers
         break
       case 'state':
         s.setState(msg.value)
@@ -78,10 +80,12 @@ export function useConversation(
         s.appendReply(msg.text)
         break
       case 'speak.start':
+        transport.current?.acceptGeneration(msg.mediaGeneration)
         s.startUtterance(msg.utteranceId)
         break
       case 'speak.stop':
         // 无论正常结束还是被打断，都要停掉在途媒体
+        transport.current?.rejectGeneration()
         player.current?.stopAll()
         renderer.current?.reset()
         s.endUtterance()
@@ -96,17 +100,21 @@ export function useConversation(
     const s = store.getState()
     s.setError(null)
     // 必须先清掉上一次会话 ID；否则 waitFor 会立即返回已被服务端回收的旧会话，
-    // 第二次启动的媒体 WebSocket 就会在握手阶段收到 403。
+    // 第二次启动的 WebRTC SDP 请求就会收到 404。
     s.setSession(null)
 
     if (!VideoRenderer.isSupported) {
       s.setError('浏览器不支持 WebCodecs，请使用 Chrome/Edge 94 以上版本')
       return
     }
+    if (!RtcTransport.isSupported) {
+      s.setError('浏览器不支持 WebRTC，请使用最新版 Chrome 或 Edge')
+      return
+    }
 
     try {
       // 1. 控制通道，拿到 sessionId
-      const ctrl = new ControlChannel(`${ORIGIN}/ws/control`)
+      const ctrl = new ControlChannel(`${CONTROL_ORIGIN}/ws/control`)
       ctrl.on(handleControl)
       await ctrl.connect()
       control.current = ctrl
@@ -141,12 +149,12 @@ export function useConversation(
         )
       }
 
-      // 3. 媒体通道
-      const tp = new WsTransport(ORIGIN)
+      // 3. WebRTC 媒体通道；控制 WebSocket 只承担信令与高优先级事件
+      const tp = new RtcTransport(location.origin, iceServers.current)
       tp.onFrame(handleFrame)
       tp.onClose(() => store.getState().setConnected(false))
-      await tp.connect(sid)
       transport.current = tp
+      await tp.connect(sid)
 
       // 4. 麦克风
       const cap = new AudioCapture({

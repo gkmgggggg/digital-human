@@ -1,7 +1,7 @@
 /**
  * 音视频同步时钟。
  *
- * WebRTC 靠 RTP timestamp + RTCP SR 自动完成同步，WebSocket 方案必须自己做。
+ * 当前 WebRTC 使用 DataChannel 而非 RTP Track，因此仍需应用层 PTS 同步。
  * 见 docs/architecture/system-specification.md §3.2。
  *
  * 策略：**音频为主时钟**。音频一旦排期就必须按时播完，否则会听到爆音；

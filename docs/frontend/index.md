@@ -9,7 +9,7 @@
 
 ## 不可破坏的约束
 
-- 控制 JSON 与高频二进制媒体帧使用独立 WebSocket；打断不能排在媒体队列之后。
+- 控制 JSON 使用独立 WebSocket；高频媒体使用 WebRTC audio/video DataChannel，打断不能排在媒体队列之后。
 - 音频是播放主时钟。视频早到则等待，晚到则丢弃非关键帧追赶。
 - 打断时立即停止音频排期、清空视频队列并重置解码器。
 - 媒体热路径避免 React 重渲染和多余对象分配；动效优先使用 `transform` 和 `opacity`。
@@ -26,9 +26,12 @@
 | `media/AudioPlayer.ts` | 24kHz PCM 排期、播放进度和不影响排期的输出增益控制 |
 | `media/VideoRenderer.ts` | H.264 WebCodecs 解码与 Canvas 呈现 |
 | `media/SyncClock.ts` | 以音频 PTS 驱动视频同步 |
-| `packages/shared` | 协议类型、framing 和传输抽象 |
+| `packages/shared` | 协议类型、framing、`RtcTransport` 和媒体代际过滤 |
 
-更完整的结构与传输决策见[系统架构规格](../architecture/system-specification.md)。本地运行方式见 [`web/client/README.md`](../../web/client/README.md)。
+WebRTC 当前使用 SCTP DataChannel 而非 RTP Track，因此应用层音频主时钟、WebCodecs 和
+打断清理仍是必要组件。更完整的结构与传输决策见[系统架构规格](../architecture/system-specification.md)
+及 [ADR-0002](../architecture/decisions/0002-webrtc-datachannel-media.md)。本地运行方式见
+[`web/client/README.md`](../../web/client/README.md)。
 
 ## 变更检查
 

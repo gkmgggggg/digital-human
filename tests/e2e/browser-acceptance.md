@@ -125,7 +125,7 @@ http://localhost:5273
 1. 允许麦克风权限，并确认系统输入设备正确；
 2. 首轮优先使用耳机，先隔离回声问题；随后再用扬声器验证 AEC；
 3. 打开 DevTools 的 Console 和 Network；
-4. 在 Network 中确认存在 `/ws/control` 与 `/ws/media/<sessionId>` 两条连接；
+4. 在 Network 中确认 `/ws/control`、`POST /api/webrtc/offer/<sessionId>` 成功，并在 `chrome://webrtc-internals` 确认 PeerConnection connected、`audio`/`video` DataChannel open；
 5. 清空旧日志，勾选 Preserve log；
 6. 关闭会改变性能的其他标签页、屏幕录制软件和下载任务，测延迟时保持同一浏览器窗口尺寸。
 
@@ -199,7 +199,7 @@ http://localhost:5273
 ### E2E-06 会话回收
 
 1. 点击停止；
-2. 确认麦克风指示关闭、两条 WebSocket 关闭、声音停止；
+2. 确认麦克风指示关闭、控制 WebSocket 与 PeerConnection/DataChannel 关闭、声音停止；
 3. 再次开始并完成 V4；
 4. 重复开始/停止 5 次；
 5. 最后查询全部 health，确认 `sessions`/`activeStreams` 回到 0；

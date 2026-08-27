@@ -1,12 +1,12 @@
 # 系统架构规格
 
 > 状态：当前架构基线；未实现内容均显式标注  
-> 最后复核：2026-08-25  
+> 最后复核：2026-08-27
 > 协议权威来源：`shared/schemas/`
 
-> 定稿决策：**精简 4 服务** ｜ **WebSocket 直传（M1）→ WebRTC（M2+ 可选）** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP + SSE 内部通信**
+> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP + SSE 内部通信**
 >
-> ⚠️ 变更记录：原定原生 WebRTC 自研，评估后**退回 WebSocket 直传**。理由见 §7。
+> 传输决策与边界见 [ADR-0002](decisions/0002-webrtc-datachannel-media.md)。
 
 ## 一、技术栈总表
 
@@ -18,7 +18,7 @@
 | 路由 | React Router | 7.x |
 | 包管理 | pnpm workspace（monorepo） | 9.x |
 | 后端框架 | FastAPI + uvicorn | Python 3.11 |
-| 媒体传输 | WebSocket 二进制帧（自定义分帧协议） | — |
+| 媒体传输 | aiortc WebRTC + audio/video SCTP DataChannel | aiortc 1.x |
 | 前端解码 | **WebCodecs** `VideoDecoder` + Web Audio API | Chrome/Edge 94+ |
 | 前端采集 | `getUserMedia` + **AudioWorklet** | — |
 | 服务端编码 | NVENC（在 render-svc 内） | — |
@@ -30,11 +30,11 @@
 
 ```mermaid
 flowchart LR
-    B["浏览器<br/>React + WebCodecs"] <== "WS 二进制<br/>PCM上行 / H264+PCM下行" ==> A
+    B["浏览器<br/>React + WebCodecs"] <== "WebRTC DataChannel<br/>PCM上行 / H264+PCM下行" ==> A
     B <-- "WS 文本<br/>控制/字幕/状态" --> A
 
     subgraph A["app · FastAPI ★唯一有状态"]
-        A1[WS 连接管理 + 会话状态机]
+        A1[控制 WS + WebRTC + 会话状态机]
         A2[流水线编排 + 打断]
         A3[RAG 检索]
         A4[媒体分帧 + 时钟对齐]
@@ -76,18 +76,18 @@ render-svc 进程内：
                           H.264 NAL ~2-4 Mbps
                                   ↓ HTTP chunked
                                  app
-                                  ↓ WebSocket 二进制帧（加 PTS 头）
+                                  ↓ WebRTC video DataChannel（加代际与 PTS 头）
                                浏览器
                                   ↓ WebCodecs VideoDecoder
                             VideoFrame → Canvas
 ```
 
 **收益**：
-1. 全链路带宽 ~0.5 MB/s，HTTP chunked 与 WebSocket 都轻松承载
+1. 全链路带宽 ~0.5 MB/s，HTTP chunked 与 WebRTC DataChannel 都可承载
 2. NVENC 是 4090 上**独立于 CUDA 核心**的硬件编码器，编码不占推理算力
 3. 浏览器端 WebCodecs 直接硬解 H.264，**不经 MSE 缓冲** —— 这是延迟最低的路径
 
-> 这套编码链路在 WebRTC 方案下同样成立，因此**从 WebSocket 升级到 WebRTC 时 render-svc 完全不用改**。
+> WebRTC 传输直接复用 render-svc 的已编码 H.264，render-svc 无需解码或重编码。
 
 ### 3.1 为什么用 WebCodecs 而不是 MSE
 
@@ -100,9 +100,10 @@ render-svc 进程内：
 **代价**：WebCodecs 需 Chrome/Edge 94+。Safari 16.4+ 支持不完整。
 → **内网场景可要求 Chrome**，这是可接受的约束。需在 `LatencyHUD` 旁做能力检测与降级提示。
 
-### 3.2 ★ 音视频同步：WebSocket 方案必须自己做
+### 3.2 ★ 音视频同步：DataChannel 仍使用应用层 PTS
 
-WebRTC 免费提供的同步机制，现在要自己实现。**这是本方案最主要的工作量。**
+当前使用 SCTP DataChannel 而非 RTP Track，因此没有 RTP timestamp/RTCP SR 的原生音画同步；
+继续使用统一音频采样时钟 PTS。
 
 **协议设计**：每个媒体帧带统一时间基（音频采样时钟）的 PTS。
 
@@ -118,7 +119,8 @@ WebRTC 免费提供的同步机制，现在要自己实现。**这是本方案�
   - 晚于音频 > 80ms → **丢帧追赶**（宁可丢帧，不可失同步）
 - **jitter buffer**：固定 80~120ms，可配。太小卡顿，太大延迟。这个值需实测调优
 
-**打断时**：立即 `stop()` 所有排期中的 AudioBufferSourceNode，清空视频队列，`VideoDecoder.reset()`。
+**打断时**：立即 `stop()` 所有排期中的 AudioBufferSourceNode，清空视频队列，
+`VideoDecoder.reset()`，并按 `mediaGeneration` 丢弃已进入 SCTP 缓冲的旧媒体。
 
 ## 四、后端结构
 
@@ -130,10 +132,10 @@ services/app/
 │   ├── config.py                   # Pydantic Settings
 │   ├── session.py                  # 会话数据与注册表
 │   ├── api/
-│   │   └── ws.py                   # 控制通道 + 媒体通道
+│   │   └── ws.py                   # 控制 WebSocket + WebRTC SDP 信令
 │   ├── media/
 │   │   ├── transport.py            # Transport 抽象接口
-│   │   ├── ws_transport.py         # WebSocket 实现
+│   │   ├── rtc_transport.py        # WebRTC 双 DataChannel 实现
 │   │   ├── framing.py              # 二进制分帧
 │   │   └── backpressure.py         # 有界队列与非关键帧驱逐
 │   ├── pipeline/
@@ -148,7 +150,7 @@ services/app/
 └── tests/                          # 后端自动化测试
 ```
 
-RAG、管理接口、RTC 传输和 telemetry 仍是目标能力，当前仓库中没有对应完整实现。
+RAG、管理接口和 telemetry 仍是目标能力；WebRTC 已实现，待真实网络与 TURN 验收。
 
 **三个核心模块**（决定项目成败）：
 
@@ -169,7 +171,7 @@ web/
 │   └── shared/src/             # 前端共享
 │       ├── types/              # 协议类型和 framing
 │       ├── ws/                 # 控制通道
-│       └── transport/          # Transport 抽象与 WsTransport
+│       └── transport/          # Transport 抽象与 RtcTransport
 ├── client/                     # 对话端
 │   └── src/
 │       ├── components/
@@ -206,20 +208,23 @@ getUserMedia({ audio: {
 
 ## 六、接口规格
 
-### 6.1 前后端：WebSocket 双通道
+### 6.1 前后端：控制 WebSocket + WebRTC 媒体
 
-**双通道设计**：控制与媒体分离，互不阻塞。
+**分离设计**：控制与媒体分离，音频与视频也使用独立 DataChannel。
 
-| 通道 | 端点 | 帧类型 | 内容 |
+| 通道 | 端点/标签 | 帧类型 | 内容 |
 |---|---|---|---|
-| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.2 |
-| **媒体通道** | `/ws/media/{session_id}` | **二进制** | 上行 PCM，下行 H.264 + PCM |
+| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.3 |
+| **信令** | `POST /api/webrtc/offer/{session_id}` | JSON SDP | 非 trickle offer/answer |
+| **音频媒体** | WebRTC `audio` | 二进制 | 上行 16k PCM、下行 24k PCM |
+| **视频媒体** | WebRTC `video` | 二进制 | 下行 H.264 配置、IDR 与增量帧 |
 
-> 为什么分两条连接：媒体通道持续高频传输，若与控制通道复用，一个大视频帧会阻塞其后的 `interrupt` 信号 —— **打断延迟会被媒体流拖垮**。这与 §6.2 `/v1/abort` 需独立连接是同一个道理。
+> 控制 WebSocket 不承载媒体，`interrupt` 不会排在 SCTP 媒体队列之后。音频与视频分
+> DataChannel，避免大 H.264 帧阻塞 PCM。
 
-**媒体帧格式**（大端）：
+**下行媒体帧格式**（大端；上行不含 `media_generation`）：
 ```
-[1B type][8B pts_us][4B length][payload...]
+[4B media_generation][1B type][8B pts_us][4B length][payload...]
 
 type: 0x01 音频 PCM (s16le)
       0x02 视频 H.264 关键帧 (IDR)
@@ -248,61 +253,27 @@ type: 0x01 音频 PCM (s16le)
 
 当前仍是手工同步类型；后续应在 CI 中校验类型未漂移，避免前后端字段不一致。
 
-## 七、传输方案决策：为何退回 WebSocket
+## 七、传输方案决策：WebRTC DataChannel
 
-### 7.1 决策对比
+决策细节以 [ADR-0002](decisions/0002-webrtc-datachannel-media.md) 为准。当前选用
+`RTCPeerConnection + audio/video DataChannel`，而不是 RTP Track 或外部 SFU。
 
-| 维度 | WebSocket 直传（选定） | 原生 WebRTC 自研 |
-|---|---|---|
-| 内网延迟 | 150~250ms | 100~200ms |
-| 需自研的部分 | 分帧协议、jitter buffer、**音视频同步** | 以上全部 **+ ICE/STUN/TURN、SRTP、拥塞控制、ICE restart** |
-| 额外工作量 | ~1.5 人周 | ~4 人周 |
-| 调试难度 | 低（二进制帧可直接 dump 分析） | 高（ICE 失败难定位） |
-| 服务端性能 | 高（纯转发，无编解码） | 中（aiortc 纯 Python，GIL 限制并发） |
-| 弱网表现 | 差（无拥塞控制、无 FEC） | 好 |
-| 浏览器要求 | Chrome 94+（WebCodecs） | 通用 |
-
-**结论**：内网单机场景延迟差距仅 ~50ms，而工作量差 2.5 人周、稳定性 WebSocket 更好。**先做 WebSocket。**
-
-### 7.2 ⚠️ 但要清楚：省下的不是全部
-
-WebRTC 免费提供、**换成 WebSocket 后仍需自己实现**的：
-
-| 项 | 说明 |
+| 维度 | 当前实现 |
 |---|---|
-| **音视频同步** | 最主要工作量，见 §3.2。WebRTC 靠 RTP timestamp + RTCP SR 自动完成 |
-| **jitter buffer** | 需自己实现并调参 |
-| 断线重连与状态恢复 | WS 重连相对简单，但会话状态恢复逻辑要写 |
+| 上行 | `audio` DataChannel，16kHz mono s16le PCM |
+| 下行 | `audio` 传 24kHz PCM，`video` 传 Annex-B H.264 |
+| 信令 | HTTP 非 trickle SDP offer/answer |
+| 穿透 | ICE server 配置支持 STUN/TURN；同网段可使用 host candidate |
+| 加密 | WebRTC DTLS/SCTP |
+| 同步 | 应用层统一 PTS + Web Audio/WebCodecs，不使用 RTP/RTCP 同步 |
+| 打断 | 独立控制 WebSocket + 下行媒体代际过滤 |
 
-**真正省掉的**：ICE 候选协商、STUN/TURN 穿透、SRTP 加解密、带宽自适应与拥塞控制、ICE restart。**净省约 2.5 人周。**
+选择 DataChannel 的核心原因是 render-svc 已输出可直接解码的 H.264；RTP Track 会迫使
+app 重新封装或解码重编码。该选择保留低延迟播放链和精确打断，但也意味着应用层 jitter
+buffer、PTS 同步和播放进度仍需维护。
 
-### 7.3 已知代价（接受）
-
-- **无拥塞控制**：网络拥塞时 WebSocket 会无限排队导致延迟雪崩。
-  → **必须自己做背压**：服务端监测 WS 发送缓冲区，超阈值主动丢非关键帧
-- **无 FEC/NACK**：丢包即花屏，需等下一个 IDR 恢复。
-  → **缩短 GOP**（建议 1~2 秒一个 IDR），并支持客户端请求关键帧
-- **仅限内网**：跨公网部署时无 NAT 穿透能力，届时必须升级 WebRTC
-
-### 7.4 保留升级通道
-
-代码从第一天就按**传输抽象**写，切换成本可控：
-
-```
-后端 services/app/src/dh_app/media/
-  transport.py       # 抽象接口：send_audio / send_video / on_inbound_audio
-  ws_transport.py    # M1 实现
-  rtc_transport.py   # M2+ 预留
-
-前端 web/packages/shared/transport/
-  Transport.ts       # 同一套接口
-  WsTransport.ts     # M1 实现
-  RtcTransport.ts    # M2+ 预留
-```
-
-**升级到 WebRTC 时无需改动的部分**：render-svc（NVENC 编码链路不变）、pipeline 全部逻辑、控制通道协议、前端 UI 与状态管理。**只换 transport 实现。**
-
-现在做这层抽象成本几乎为零，事后补会很痛。
+已知限制：非 trickle ICE 首次连接较慢；ICE restart、断线自动恢复和 SFU 多路分发尚未
+实现。生产部署必须验证 UDP 防火墙规则与 TURN fallback，不能只在 localhost 验收。
 
 ## 八、服务合并结果
 
@@ -310,7 +281,7 @@ WebRTC 免费提供、**换成 WebSocket 后仍需自己实现**的：
 
 ```
 services/
-├── app/            ★ gateway + orchestrator + 媒体转发（RAG/RTC 待实现）
+├── app/            ★ gateway + orchestrator + WebRTC 媒体转发（RAG 待实现）
 ├── asr-svc/
 ├── llm-svc/
 ├── tts-svc/
@@ -336,20 +307,20 @@ proxy: {
 ```
 
 > ⚠️ **两个浏览器安全限制，第一天就会遇到**：
-> 1. `getUserMedia`（麦克风）在非 HTTPS 下**仅 `localhost` 可用**。用 `192.168.5.17` 访问会直接拿不到麦克风 —— 退回 WebSocket **并不能规避这一条**，因为采集仍靠 getUserMedia。
+> 1. `getUserMedia`（麦克风）在非 HTTPS 下**仅 `localhost` 可用**。用 `192.168.5.17` 访问会直接拿不到麦克风。
 > 2. `AudioWorklet` 同样要求安全上下文。
 >
 > **解法**：配自签 HTTPS 证书，或开 Chrome 的 `--unsafely-treat-insecure-origin-as-secure=http://192.168.5.17:18080` 开发标志。生产环境必须 HTTPS。
 
 ## 十、当前差距
 
-FastAPI 骨架、双 WebSocket、传输抽象、二进制 framing、背压、ASR/TTS 协议网关与部署，
+FastAPI 骨架、控制 WebSocket、WebRTC DataChannel、传输抽象、二进制 framing、背压、ASR/TTS 协议网关与部署，
 以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
 - render 推理服务的完整实现和 GPU 容器；
 - RAG、管理接口和 telemetry；
-- WebRTC 传输实现（仅保留抽象升级边界）；
+- WebRTC TURN fallback、ICE restart 与弱网/跨 NAT 实机验收；
 - ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；
 - TTS 的目标 GPU 构建、首块延迟、打断释放与端到端验证；
 - render 的真实 GPU 与端到端验证。

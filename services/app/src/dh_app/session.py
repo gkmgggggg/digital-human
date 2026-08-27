@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 from pydantic import BaseModel
 
-from .media.ws_transport import WebSocketTransport
+from .media.transport import Transport
 from .pipeline.fsm import SessionFSM, State
 from .pipeline.interrupt import InterruptController
 
@@ -37,7 +37,7 @@ class Session:
 
     fsm: SessionFSM = field(init=False)
     interrupt: InterruptController = field(default_factory=InterruptController)
-    media: WebSocketTransport | None = None
+    media: Transport | None = None
     history: list[Turn] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tasks: set[asyncio.Task] = field(default_factory=set)
@@ -57,7 +57,7 @@ class Session:
     async def send(self, msg: BaseModel) -> None:
         """向控制通道推送消息。控制通道与媒体通道分离，不会被媒体流阻塞。"""
         try:
-            await self.control.send_text(msg.model_dump_json())
+            await self.control.send_text(msg.model_dump_json(exclude_none=True))
         except Exception as exc:  # noqa: BLE001 - a dead control socket must not break cleanup
             log.debug("会话 %s 控制通道发送失败: %s", self.id, exc)
 

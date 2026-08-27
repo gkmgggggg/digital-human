@@ -1,5 +1,12 @@
 """运行时配置。所有可调参数集中于此，避免散落在代码各处。"""
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class WebRTCIceServer(BaseModel):
+    urls: str | list[str]
+    username: str | None = None
+    credential: str | None = None
 
 
 class Settings(BaseSettings):
@@ -7,6 +14,15 @@ class Settings(BaseSettings):
 
     host: str = "0.0.0.0"
     port: int = 18080
+
+    # ── 浏览器 WebRTC ──
+    # 生产环境建议使用 TURN REST API 下发短期凭据，不要在配置仓库保存长期密码。
+    webrtc_ice_servers: list[WebRTCIceServer] = Field(default_factory=list)
+    webrtc_connect_timeout_s: float = 10.0
+    webrtc_audio_queue_size: int = 250
+    webrtc_video_queue_size: int = 120
+    webrtc_audio_buffer_bytes: int = 64 * 1024
+    webrtc_video_buffer_bytes: int = 512 * 1024
 
     # ── 下游服务 ──
     asr_endpoint: str = "http://127.0.0.1:19001"

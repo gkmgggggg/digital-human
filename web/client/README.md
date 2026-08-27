@@ -9,7 +9,7 @@
 | `media/VideoRenderer.ts` | WebCodecs 硬解 H.264 → Canvas |
 | `media/AudioCapture.ts` | AudioWorklet 采集 → 16k PCM |
 | `public/mic-worklet.js` | 采集 worklet，运行在音频渲染线程 |
-| `hooks/useConversation.ts` | 串联全部通道与媒体资源 |
+| `hooks/useConversation.ts` | 串联控制 WebSocket、WebRTC DataChannel 与媒体资源 |
 
 ## 界面设计
 
@@ -80,4 +80,4 @@ open -a "Google Chrome" --args --unsafely-treat-insecure-origin-as-secure=http:/
 
 ## 浏览器要求
 
-WebCodecs 需 Chrome/Edge 94+。页面会检测并提示。
+WebRTC 与 WebCodecs 需现代 Chrome/Edge（WebCodecs 94+）。页面会检测并提示。

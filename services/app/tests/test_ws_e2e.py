@@ -1,12 +1,9 @@
-"""控制通道与媒体通道的端到端测试。"""
-import json
-import struct
+"""控制 WebSocket 与 WebRTC 信令端点测试。"""
 
 import pytest
 from fastapi.testclient import TestClient
 
 from dh_app.main import app
-from dh_app.media.framing import Frame, FrameType
 
 
 @pytest.fixture
@@ -26,6 +23,8 @@ def test_control_handshake(client):
         assert ready["sessionId"].startswith("s_")
         assert ready["micSampleRate"] == 16000
         assert ready["audioSampleRate"] == 24000
+        assert ready["transport"] == "webrtc"
+        assert ready["iceServers"] == []
 
 
 def test_session_start_moves_to_listening(client):
@@ -59,30 +58,68 @@ def test_text_input_moves_to_thinking(client):
         assert ws.receive_json() == {"type": "state", "value": "thinking"}
 
 
-def test_media_channel_rejects_unknown_session(client):
-    with pytest.raises(Exception):
-        with client.websocket_connect("/ws/media/s_doesnotexist"):
+def test_webrtc_offer_rejects_unknown_session(client):
+    response = client.post(
+        "/api/webrtc/offer/s_doesnotexist",
+        json={"type": "offer", "sdp": "v=0\r\n"},
+    )
+    assert response.status_code == 404
+
+
+def test_webrtc_offer_requires_offer_type(client):
+    with client.websocket_connect("/ws/control") as ctrl:
+        sid = ctrl.receive_json()["sessionId"]
+        response = client.post(
+            f"/api/webrtc/offer/{sid}",
+            json={"type": "answer", "sdp": "v=0\r\n"},
+        )
+        assert response.status_code == 422
+
+
+async def test_webrtc_offer_returns_answer(monkeypatch):
+    from dh_app.api import ws as ws_api
+    from dh_app.session import registry
+
+    class FakePeerConnection:
+        connectionState = "new"
+        localDescription = None
+
+        def __init__(self, _configuration):
+            self.handlers = {}
+
+        def on(self, event):
+            def register(handler):
+                self.handlers[event] = handler
+                return handler
+
+            return register
+
+        async def setRemoteDescription(self, description):
+            self.remote_description = description
+
+        async def createAnswer(self):
+            return type("Description", (), {"sdp": "v=0\r\nanswer", "type": "answer"})()
+
+        async def setLocalDescription(self, description):
+            self.localDescription = description
+
+        async def close(self):
+            self.connectionState = "closed"
+
+    class FakeControl:
+        async def send_text(self, _message):
             pass
 
-
-def test_media_channel_accepts_uplink_pcm(client):
-    with client.websocket_connect("/ws/control") as ctrl:
-        sid = ctrl.receive_json()["sessionId"]
-        with client.websocket_connect(f"/ws/media/{sid}") as media:
-            pcm = b"\x00\x01" * 320  # 20ms @16k mono s16
-            media.send_bytes(Frame(FrameType.MIC_AUDIO, 0, pcm).encode())
-            media.send_bytes(Frame(FrameType.MIC_AUDIO, 20_000, pcm).encode())
-
-
-def test_media_channel_survives_malformed_frame(client):
-    """坏帧只应被记录并忽略，不能杀死媒体通道。"""
-    with client.websocket_connect("/ws/control") as ctrl:
-        sid = ctrl.receive_json()["sessionId"]
-        with client.websocket_connect(f"/ws/media/{sid}") as media:
-            media.send_bytes(b"\xff\xff")  # 过短
-            media.send_bytes(struct.pack(">BQI", 0xFF, 0, 0))  # 未知类型
-            good = Frame(FrameType.MIC_AUDIO, 0, b"\x00" * 640).encode()
-            media.send_bytes(good)
+    monkeypatch.setattr(ws_api, "RTCPeerConnection", FakePeerConnection)
+    session = registry.create(FakeControl())  # type: ignore[arg-type]
+    try:
+        response = await ws_api.webrtc_offer(
+            session.id,
+            ws_api.WebRTCOffer(type="offer", sdp="v=0\r\noffer"),
+        )
+        assert response.model_dump() == {"type": "answer", "sdp": "v=0\r\nanswer"}
+    finally:
+        await registry.drop(session.id)
 
 
 def test_interrupt_without_speech_is_safe(client):

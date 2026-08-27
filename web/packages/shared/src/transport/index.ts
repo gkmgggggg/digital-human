@@ -1,2 +1,2 @@
 export type { Transport, FrameHandler, MediaFrame } from './Transport'
-export { WsTransport } from './WsTransport'
+export { RtcTransport } from './RtcTransport'

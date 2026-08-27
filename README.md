@@ -24,11 +24,11 @@
 
 | 路径 | 当前职责 |
 |---|---|
-| `services/app/` | FastAPI + asyncio 后端；WebSocket 网关、会话状态、流水线编排和媒体转发 |
+| `services/app/` | FastAPI + asyncio + aiortc 后端；控制网关、会话状态、流水线编排和 WebRTC 媒体转发 |
 | `services/{asr,llm,tts,render}-svc/` | 下游推理服务契约与部署说明；不要假定已有完整推理实现 |
 | `web/client/` | React 19 + TypeScript + Vite 对话客户端 |
 | `web/packages/shared/` | 前端共享协议类型、framing 与传输抽象 |
-| `shared/schemas/` | WebSocket、媒体帧和推理 HTTP 协议 |
+| `shared/schemas/` | 控制 WebSocket、WebRTC 媒体帧和推理 HTTP 协议 |
 | `assets/` | 人设与素材占位；模型权重、形象视频和音色不进入 Git |
 
 ## 本地开发
@@ -57,7 +57,7 @@ pnpm dev
 
 ## 关键约束
 
-- 控制通道与高频媒体通道分离，打断信号优先于媒体与推理队列。
+- 控制 WebSocket 与 WebRTC 媒体通道分离，打断信号优先于媒体与推理队列。
 - 音频是同步主时钟；视频早到等待、晚到丢非关键帧追赶。
 - 会话状态集中在 `services/app`；推理下游保持无状态、可取消、可重启。
 - 任何协议变更都同步 schema、前端类型、后端处理和两端测试。

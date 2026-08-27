@@ -1,4 +1,4 @@
-"""控制通道消息模型（ws-protocol v0.2）。
+"""控制通道消息模型（浏览器传输协议 v0.3）。
 
 这些模型是后端运行时校验来源。当前前端 TypeScript 类型仍为手工同步；
 字段变更必须同时更新 shared/schemas、前端类型和两端测试。
@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from ..config import WebRTCIceServer
 from ..pipeline.fsm import State
 
 # ─────────────── 客户端 → 服务端 ───────────────
@@ -60,6 +61,8 @@ class SessionReady(BaseModel):
     sessionId: str
     audioSampleRate: int
     micSampleRate: int
+    transport: Literal["webrtc"] = "webrtc"
+    iceServers: list[WebRTCIceServer] = Field(default_factory=list)
 
 
 class AsrPartial(BaseModel):
@@ -85,6 +88,7 @@ class StateChanged(BaseModel):
 class SpeakStart(BaseModel):
     type: Literal["speak.start"] = "speak.start"
     utteranceId: str
+    mediaGeneration: int = Field(ge=0)
 
 
 class SpeakStop(BaseModel):

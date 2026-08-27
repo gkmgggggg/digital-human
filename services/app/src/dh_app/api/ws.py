@@ -1,22 +1,16 @@
-"""WebSocket 双通道端点。
-
-/ws/control  文本 JSON —— 会话、字幕、状态、打断
-/ws/media/{session_id}  二进制 —— 上行 PCM，下行 H.264 + PCM
-
-分两条连接的原因：媒体通道持续高频传输，若与控制通道复用，
-一个大视频帧会阻塞其后的 interrupt 信号，打断延迟会被媒体流拖垮。
-"""
+"""WebSocket control channel and WebRTC HTTP signaling endpoint."""
 from __future__ import annotations
 
 import asyncio
 import logging
 
+from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
 from anyio import CancelScope
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from pydantic import TypeAdapter, ValidationError
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from ..config import settings
-from ..media.ws_transport import WebSocketTransport
+from ..media.rtc_transport import WebRTCTransport
 from ..models.messages import (
     ClientMessage,
     ErrorCode,
@@ -49,6 +43,7 @@ async def control_channel(ws: WebSocket) -> None:
             sessionId=session.id,
             audioSampleRate=settings.tts_sample_rate,
             micSampleRate=settings.mic_sample_rate,
+            iceServers=settings.webrtc_ice_servers,
         )
     )
     try:
@@ -121,31 +116,74 @@ async def _push_state(session: Session) -> None:
         await session.send(StateChanged(value=pending))
 
 
-@router.websocket("/ws/media/{session_id}")
-async def media_channel(ws: WebSocket, session_id: str) -> None:
+class WebRTCOffer(BaseModel):
+    sdp: str
+    type: str
+
+
+class WebRTCAnswer(BaseModel):
+    sdp: str
+    type: str
+
+
+@router.post("/api/webrtc/offer/{session_id}", response_model=WebRTCAnswer)
+async def webrtc_offer(session_id: str, offer: WebRTCOffer) -> WebRTCAnswer:
+    """Exchange non-trickle SDP and bind the peer connection to a session."""
     session = registry.get(session_id)
     if session is None:
-        await ws.close(code=4404, reason="session not found")
-        return
+        raise HTTPException(status_code=404, detail="session not found")
+    if offer.type != "offer":
+        raise HTTPException(status_code=422, detail="type must be offer")
 
-    await ws.accept()
-    transport = WebSocketTransport(ws)
+    if session.media is not None:
+        await session.media.close()
+        session.media = None
+
+    ice_servers = [
+        RTCIceServer(
+            urls=server.urls,
+            username=server.username,
+            credential=server.credential,
+        )
+        for server in settings.webrtc_ice_servers
+    ]
+    pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
+    transport = WebRTCTransport(
+        pc,
+        audio_queue_size=settings.webrtc_audio_queue_size,
+        video_queue_size=settings.webrtc_video_queue_size,
+        audio_buffer_bytes=settings.webrtc_audio_buffer_bytes,
+        video_buffer_bytes=settings.webrtc_video_buffer_bytes,
+    )
     session.media = transport
     transport.on_inbound_audio(_make_inbound_handler(session))
     await transport.start()
-    if session.fsm.state is State.LISTENING:
-        await orchestrator.start_audio(session)
-    log.info("会话 %s 媒体通道就绪", session.id)
-
     try:
-        while True:
-            data = await ws.receive_bytes()
-            await transport.handle_inbound(data)
-    except WebSocketDisconnect:
-        log.info("会话 %s 媒体通道断开", session.id)
-    finally:
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=offer.sdp, type=offer.type))
+        answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
+    except Exception as exc:
         await transport.close()
-        session.media = None
+        if session.media is transport:
+            session.media = None
+        log.warning("会话 %s WebRTC 协商失败: %s", session.id, exc)
+        raise HTTPException(status_code=400, detail="invalid WebRTC offer") from exc
+
+    assert pc.localDescription is not None
+    session.spawn(_await_rtc_ready(session, transport), name="rtc-ready")
+    log.info("会话 %s WebRTC SDP 协商完成", session.id)
+    return WebRTCAnswer(sdp=pc.localDescription.sdp, type=pc.localDescription.type)
+
+
+async def _await_rtc_ready(session: Session, transport: WebRTCTransport) -> None:
+    try:
+        await transport.wait_ready(settings.webrtc_connect_timeout_s)
+        log.info("会话 %s WebRTC 媒体通道就绪", session.id)
+    except TimeoutError:
+        log.warning("会话 %s WebRTC 媒体通道连接超时", session.id)
+        await transport.close()
+        if session.media is transport:
+            session.media = None
 
 
 def _make_inbound_handler(session: Session):

@@ -1,96 +1,98 @@
-# WebSocket 消息协议 v0.2
+# 浏览器实时传输协议 v0.3
 
-> 状态：当前实现契约<br>
+> 状态：当前实现契约
 > 完整说明与时序：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
 
-## 双通道与连接顺序
+## 通道与连接顺序
 
-| 通道 | 端点 | 帧类型 | 内容 |
-|---|---|---|---|
-| 控制通道 | `/ws/control` | UTF-8 JSON 文本 | 会话、字幕、状态、打断 |
-| 媒体通道 | `/ws/media/{session_id}` | 二进制 | 上行 PCM / 下行 H.264 + PCM |
+| 通道 | 端点/标签 | 内容 |
+|---|---|---|
+| 控制 WebSocket | `/ws/control` | 会话、字幕、状态、打断 |
+| WebRTC 信令 | `POST /api/webrtc/offer/{session_id}` | 非 trickle ICE 的 SDP offer/answer |
+| WebRTC DataChannel | `audio` | 上行 16kHz PCM、下行 24kHz PCM |
+| WebRTC DataChannel | `video` | 下行 H.264 配置、关键帧和增量帧 |
 
-媒体和控制分离，避免大媒体帧阻塞 `interrupt`。推荐握手顺序：
+控制与媒体保持分离，避免媒体拥塞阻塞 `interrupt`。推荐握手顺序：
 
 1. 连接 `/ws/control`；
-2. 接收 `session.ready` 并取得 `sessionId`；
-3. 连接 `/ws/media/{sessionId}`；
-4. 发送 `session.start`。
+2. 接收 `session.ready`，取得 `sessionId` 和 `iceServers`；
+3. 创建 `RTCPeerConnection` 以及 `audio`、`video` 两个 DataChannel；
+4. 等待本地 ICE gathering 完成，将 SDP offer POST 到信令端点；
+5. 设置服务端 SDP answer，等待 PeerConnection 与两个 DataChannel 均为 `open`；
+6. 发送 `session.start`。
 
-媒体通道收到未知 `session_id` 时以 close code `4404`、reason `session not found` 拒绝连接。
+当前信令为一次性、非 trickle ICE。ICE restart 与会话自动恢复尚未实现。未知
+`session_id` 返回 HTTP 404，非法 SDP 返回 HTTP 400。
 
-## 客户端 → 服务端
+## 客户端 → 服务端控制消息
 
 | type | 字段 | 约束/默认值 | 说明 |
 |---|---|---|---|
-| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略；默认 `default`、`voice_default`、`kb_default` | 开启会话 |
+| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略 | 开启会话 |
 | `text.input` | `text` | string，1～500 字符 | 无麦文本输入 |
 | `interrupt` | — | — | 手动打断 |
-| `playback.progress` | `utteranceId`, `spokenChars` | ID 为 string；字符数为 integer 且 ≥0 | 回报实际播放进度 |
+| `playback.progress` | `utteranceId`, `spokenChars` | 字符数 ≥0 | 回报实际播放进度 |
 | `session.end` | — | — | 结束会话 |
 
-示例：
-
-```json
-{"type":"session.start","avatarId":"default","voiceId":"voice_default","kbId":"kb_default"}
-```
-
-```json
-{"type":"playback.progress","utteranceId":"u_4a11c07335ce","spokenChars":18}
-```
-
-早期的 `audio.chunk` JSON/base64 消息已废弃，上行音频只能走媒体通道 `0x10` 二进制帧。
-
-## 服务端 → 客户端
+## 服务端 → 客户端控制消息
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `session.ready` | `sessionId`, `audioSampleRate`, `micSampleRate` | 控制连接建立后的第一条消息 |
-| `asr.partial` | `text` | 实时识别中间结果，可多次出现 |
-| `asr.final` | `text` | 最终识别结果 |
-| `llm.delta` | `text` | 回复增量文本，不是累计全文 |
+| `session.ready` | `sessionId`, `audioSampleRate`, `micSampleRate`, `transport`, `iceServers` | `transport` 固定为 `webrtc` |
+| `asr.partial` / `asr.final` | `text` | 识别中间/最终文本 |
+| `llm.delta` | `text` | 回复增量文本 |
 | `state` | `value` | `idle` / `listening` / `thinking` / `speaking` |
-| `speak.start` | `utteranceId` | 开始播报 |
-| `speak.stop` | `utteranceId`, `reason` | `reason`: `finished` / `interrupted` |
+| `speak.start` | `utteranceId`, `mediaGeneration` | 开始播报并声明允许播放的媒体代际 |
+| `speak.stop` | `utteranceId`, `reason` | `finished` / `interrupted` |
 | `error` | `code`, `msg` | 结构化错误 |
 
 `session.ready` 示例：
 
 ```json
-{"type":"session.ready","sessionId":"s_7b6fbfe2a248","audioSampleRate":24000,"micSampleRate":16000}
+{
+  "type": "session.ready",
+  "sessionId": "s_7b6fbfe2a248",
+  "audioSampleRate": 24000,
+  "micSampleRate": 16000,
+  "transport": "webrtc",
+  "iceServers": [{"urls": "turn:turn.example.internal:3478", "username": "short-lived"}]
+}
 ```
 
-## 错误码
+TURN 凭据应为短期凭据；不得在仓库或日志中保存生产密码。
 
-| code | 当前状态 | 含义/客户端行为 |
-|---|---|---|
-| `BAD_MESSAGE` | 已使用 | 消息 JSON、类型或字段不合法；修正后可继续使用当前连接 |
-| `ASR_TIMEOUT` | 已使用 | ASR 不可用或流异常；提示重说 |
-| `LLM_TIMEOUT` | 已使用 | LLM 不可用或流异常；停止本轮回复 |
-| `RENDER_BUSY` | 已使用 | TTS/render/媒体流水线异常；停止播放并提示重试 |
-| `SESSION_EXPIRED` | 预留 | 会话过期；重新握手 |
-| `CONTENT_BLOCKED` | 预留 | 内容策略拦截；展示安全提示 |
+## WebRTC 媒体消息
 
-非法控制消息返回 `BAD_MESSAGE`，连接保持存活。当前没有通用 ack、请求序号或幂等键。
-
-## 媒体通道二进制帧
-
-每条 WebSocket 二进制消息恰好包含一个完整帧。大端序，无填充：
+DataChannel 每条二进制消息承载一个完整应用帧。基础媒体帧仍为大端序：
 
 ```text
 [1B type][8B pts_us][4B length][payload]
 ```
 
-头部为 13 字节，payload 最大 8 MiB，声明长度必须与实际长度完全一致。
+上行 `audio` 消息直接使用基础帧，类型只能是 `0x10`。下行消息在基础帧前增加
+4 字节无符号媒体代际：
 
-| type | 方向 | 内容 |
+```text
+[4B media_generation][1B type][8B pts_us][4B length][payload]
+```
+
+| type | 方向/通道 | 内容 |
 |---|---|---|
-| `0x01` | S→C | 音频 PCM，s16le 24kHz mono |
-| `0x02` | S→C | 视频 H.264 关键帧（IDR） |
-| `0x03` | S→C | 视频 H.264 非关键帧 |
-| `0x04` | S→C | 视频解码器配置（SPS/PPS），首帧前下发 |
-| `0x10` | C→S | 上行音频 PCM，s16le 16kHz mono，推荐 20ms/包 |
+| `0x01` | S→C `audio` | PCM s16le 24kHz mono |
+| `0x02` | S→C `video` | H.264 关键帧（IDR） |
+| `0x03` | S→C `video` | H.264 非关键帧 |
+| `0x04` | S→C `video` | H.264 解码器配置（SPS/PPS） |
+| `0x10` | C→S `audio` | PCM s16le 16kHz mono，推荐 20ms/包 |
 
-`pts_us` 是无符号 64 位微秒 PTS，音频与视频共用音频采样时间基。客户端以音频为主时钟：视频早于音频超过 40ms 时等待，晚于超过 80ms 时丢帧追赶。
+客户端只播放与最新 `speak.start.mediaGeneration` 相同的下行帧。未收到
+`speak.start` 的未来代际帧可有界暂存；旧代际必须丢弃。收到 `speak.stop` 后立即停止
+音频、清空视频队列、重置解码器并拒绝旧代际。
 
-上行格式错误或非 `0x10` 的帧会被忽略，不关闭媒体连接。收到 `speak.stop(reason=interrupted)` 后，客户端必须立即停止音频排期、清空视频队列并执行 `VideoDecoder.reset()`。
+两个 DataChannel 均使用 300ms 部分可靠有序传输。音频和视频分通道，避免大视频帧
+阻塞音频；控制 WebSocket 独立，因此打断不受 SCTP 媒体队列影响。当前媒体仍由应用层
+Web Audio/WebCodecs 按统一微秒 PTS 同步，并非 WebRTC RTP Track。
+
+## 错误码
+
+`BAD_MESSAGE`、`ASR_TIMEOUT`、`LLM_TIMEOUT`、`RENDER_BUSY` 已使用；
+`SESSION_EXPIRED`、`CONTENT_BLOCKED` 预留。非法控制消息返回 `BAD_MESSAGE`，控制连接保持存活。

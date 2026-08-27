@@ -34,7 +34,7 @@ digital-human/
 
 | 服务 | 输入 | 输出 | 状态 | 当前成熟度 |
 |---|---|---|---|---|
-| `app` | HTTP/WebSocket、会话事件、上行 PCM | 控制消息、下行媒体、下游请求 | **唯一有状态服务** | 已有可测试实现 |
+| `app` | HTTP/WebSocket/WebRTC、会话事件、上行 PCM | 控制消息、下行媒体、下游请求 | **唯一有状态服务** | 已有可测试实现 |
 | `asr-svc` | PCM 流 | VAD、partial/final 文本 | 无状态 | 网关、测试和容器部署已实现 |
 | `llm-svc` | prompt | token 流 | 推理缓存不作为业务状态 | 部署说明为主 |
 | `tts-svc` | 分句文本 | PCM chunk 流 | 无状态 | 网关、测试和容器部署已实现，待 GPU 实机验收 |

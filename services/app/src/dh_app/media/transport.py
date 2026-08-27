@@ -1,9 +1,4 @@
-"""媒体传输抽象。
-
-M1 用 WebSocket，M2+ 可换 WebRTC 而不触碰 pipeline 与 UI
-（见 docs/architecture/system-specification.md §7.4）。
-现在做这层抽象成本几乎为零，事后补会很痛。
-"""
+"""浏览器媒体传输抽象。"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -26,6 +21,13 @@ class Transport(ABC):
     @property
     @abstractmethod
     def is_open(self) -> bool: ...
+
+    @abstractmethod
+    def clear(self) -> None: ...
+
+    def set_generation(self, generation: int) -> None:
+        """Set the generation attached to subsequent downlink media."""
+        self._generation = generation
 
     def on_inbound_audio(self, handler: InboundAudioHandler) -> None:
         self._inbound_handler = handler

@@ -1,8 +1,7 @@
 import type { FrameTypeValue, MediaFrame } from '../types/framing'
 
 /**
- * 媒体传输抽象。M1 用 WebSocket，M2+ 可换 WebRTC 而不改动上层。
- * 见 docs/architecture/system-specification.md §7.4。
+ * 浏览器媒体传输抽象。
  */
 export interface Transport {
   connect(sessionId: string): Promise<void>
@@ -11,6 +10,9 @@ export interface Transport {
   /** 下行媒体帧回调 */
   onFrame(handler: (frame: MediaFrame) => void): void
   onClose(handler: (reason: string) => void): void
+  /** 只接收当前发言代际，隔离打断前已进入 SCTP 的迟到媒体。 */
+  acceptGeneration(generation: number): void
+  rejectGeneration(): void
   close(): void
   readonly isOpen: boolean
 }
