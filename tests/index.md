@@ -21,7 +21,7 @@
 
 ## 根级测试资产
 
-- `e2e/`：预留端到端对话回归，当前没有可执行套件。
+- [`e2e/browser-acceptance.md`](e2e/browser-acceptance.md)：真实 Chrome/Edge、麦克风、GPU 服务的人工全链路验收步骤与报告模板；自动化套件尚未建立。
 - `latency/`：预留首帧、打断和音画同步测量，当前没有可执行套件。
 - `eval/`：预留 ASR、RAG 和对话质量评测集，当前没有评测数据。
 
