@@ -39,6 +39,8 @@ class _Runtime:
     audio_samples: int = 0
     history_committed_generation: int = -1
     video_config_generation: int = -1
+    awaiting_playback_generation: int = -1
+    awaiting_playback_utterance_id: str | None = None
 
 
 class PipelineOrchestrator:
@@ -94,7 +96,7 @@ class PipelineOrchestrator:
         if not text:
             return
         runtime = self._get_runtime(session)
-        if runtime.reply_task and not runtime.reply_task.done():
+        if session.fsm.state in {State.THINKING, State.SPEAKING}:
             await self.interrupt(session, reason="new-input")
 
         session.append_history("user", text)
@@ -108,7 +110,14 @@ class PipelineOrchestrator:
 
         was_speaking = session.fsm.state is State.SPEAKING
         victim = session.interrupt.interrupt(reason=reason)
-        if runtime.reply_task and not runtime.reply_task.done():
+        runtime.awaiting_playback_generation = -1
+        runtime.awaiting_playback_utterance_id = None
+        current_task = asyncio.current_task()
+        if (
+            runtime.reply_task
+            and runtime.reply_task is not current_task
+            and not runtime.reply_task.done()
+        ):
             runtime.reply_task.cancel()
 
         if victim and runtime.history_committed_generation != victim.generation:
@@ -123,6 +132,24 @@ class PipelineOrchestrator:
             session.spawn(
                 self._abort_downstream(session.id, victim.id), name="abort-downstream"
             )
+
+    async def playback_finished(self, session: Session, utterance_id: str) -> None:
+        """Complete a normally produced utterance only after the browser drains audio."""
+        runtime = self._get_runtime(session)
+        generation = runtime.awaiting_playback_generation
+        if runtime.awaiting_playback_utterance_id != utterance_id or generation < 0:
+            return
+        current = session.interrupt.current
+        if current is None or current.id != utterance_id or current.generation != generation:
+            return
+        if runtime.history_committed_generation != generation:
+            session.append_history("assistant", current.full_text)
+            runtime.history_committed_generation = generation
+        runtime.awaiting_playback_generation = -1
+        runtime.awaiting_playback_utterance_id = None
+        session.interrupt.complete(generation)
+        if session.fsm.state is State.SPEAKING:
+            await self._set_state(session, State.LISTENING, reason="playback.finished")
 
     async def close_session(self, session: Session) -> None:
         runtime = self._runtime.pop(session.id, None)
@@ -228,19 +255,24 @@ class PipelineOrchestrator:
             for segment in segmenter.flush():
                 await enqueue_segment(segment)
             await enqueue_segment(_SEGMENT_END)
-            await consumer
+            final_pts_us = await consumer
 
             if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                 return
-            if runtime.history_committed_generation != generation:
-                session.append_history("assistant", utterance.full_text)
-                runtime.history_committed_generation = generation
             if session.fsm.state is State.SPEAKING:
-                await session.send(SpeakStop(utteranceId=utterance_id, reason="finished"))
-                await self._set_state(session, State.LISTENING, reason="reply.finished")
+                assert final_pts_us is not None
+                runtime.awaiting_playback_generation = generation
+                runtime.awaiting_playback_utterance_id = utterance_id
+                await session.send(
+                    SpeakStop(
+                        utteranceId=utterance_id,
+                        reason="finished",
+                        finalPtsUs=final_pts_us,
+                    )
+                )
             elif session.fsm.state is State.THINKING:
                 await self._set_state(session, State.LISTENING, reason="empty.reply")
-            session.interrupt.complete(generation)
+                session.interrupt.complete(generation)
         except asyncio.CancelledError:
             consumer.cancel()
             await asyncio.gather(consumer, return_exceptions=True)
@@ -251,15 +283,21 @@ class PipelineOrchestrator:
             log.warning("会话 %s 下游失败: %s", session.id, exc)
             code = ErrorCode.LLM_TIMEOUT if exc.service == "llm" else ErrorCode.RENDER_BUSY
             await session.send(ErrorMessage(code=code, msg=f"{exc.service} 服务暂不可用"))
-            if session.fsm.state in {State.THINKING, State.SPEAKING}:
+            if session.fsm.state is State.SPEAKING:
+                await self.interrupt(session, reason=f"{exc.service}.error")
+            elif session.fsm.state is State.THINKING:
                 await self._set_state(session, State.LISTENING, reason=f"{exc.service}.error")
+                session.interrupt.complete(generation)
         except Exception:
             consumer.cancel()
             await asyncio.gather(consumer, return_exceptions=True)
             log.exception("会话 %s 回复流水线异常", session.id)
             await session.send(ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="回复流水线异常"))
-            if session.fsm.state in {State.THINKING, State.SPEAKING}:
+            if session.fsm.state is State.SPEAKING:
+                await self.interrupt(session, reason="pipeline.error")
+            elif session.fsm.state is State.THINKING:
                 await self._set_state(session, State.LISTENING, reason="pipeline.error")
+                session.interrupt.complete(generation)
 
     async def _consume_segments(
         self,
@@ -268,43 +306,15 @@ class PipelineOrchestrator:
         segments: asyncio.Queue[str | object],
         utterance_id: str,
         generation: int,
-    ) -> None:
+    ) -> int | None:
         started = False
-        while True:
-            item = await segments.get()
-            if item is _SEGMENT_END:
-                return
-            assert isinstance(item, str)
-            if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
-                return
-            if not started:
-                if session.media is not None:
-                    session.media.set_generation(generation)
-                await self._set_state(session, State.SPEAKING, reason="tts.first-segment")
-                await session.send(
-                    SpeakStart(utteranceId=utterance_id, mediaGeneration=generation)
-                )
-                started = True
-            await self._synthesize_segment(
-                session, runtime, item, utterance_id=utterance_id, generation=generation
-            )
-
-    async def _synthesize_segment(
-        self,
-        session: Session,
-        runtime: _Runtime,
-        text: str,
-        *,
-        utterance_id: str,
-        generation: int,
-    ) -> None:
-        if session.media is None or not session.media.is_open:
-            raise ServiceError("render", "media channel is not connected", retryable=False)
-
-        audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=16)
-        segment_base_pts = samples_to_pts_us(runtime.audio_samples, self.config.tts_sample_rate)
+        audio_queue: asyncio.Queue[bytes | None] | None = None
+        video_task: asyncio.Task[None] | None = None
+        utterance_base_pts = 0
+        utterance_start_samples = 0
 
         async def render_audio():
+            assert audio_queue is not None
             while True:
                 chunk = await audio_queue.get()
                 if chunk is None:
@@ -323,45 +333,141 @@ class PipelineOrchestrator:
                     return
                 if frame.type is FrameType.VIDEO_CONFIG:
                     if runtime.video_config_generation != generation:
+                        assert session.media is not None
                         await session.media.send_video_config(frame.payload)
                         runtime.video_config_generation = generation
                 else:
+                    assert session.media is not None
                     await session.media.send_video(
                         frame.payload,
-                        segment_base_pts + frame.pts_us,
+                        utterance_base_pts + frame.pts_us,
                         key=frame.type is FrameType.VIDEO_KEY,
                     )
 
-        video_task = asyncio.create_task(forward_video(), name=f"render:{utterance_id}")
-        pending = bytearray()
-        try:
-            async for chunk in self.tts.stream(
-                text,
-                voice_id=session.voice_id,
-                session_id=session.id,
-                utterance_id=utterance_id,
-                sample_rate=self.config.tts_sample_rate,
-            ):
-                if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
-                    return
-                pending.extend(chunk)
-                even_length = len(pending) & ~1
-                if not even_length:
-                    continue
-                pcm = bytes(pending[:even_length])
-                del pending[:even_length]
-                pts_us = samples_to_pts_us(runtime.audio_samples, self.config.tts_sample_rate)
-                await session.media.send_audio(pcm, pts_us)
-                await audio_queue.put(pcm)
-                runtime.audio_samples += pcm_bytes_to_samples(len(pcm))
-            if pending:
-                raise ServiceError("tts", "odd-length s16le PCM stream", retryable=False)
-            await audio_queue.put(None)
-            await video_task
-        finally:
-            if not video_task.done():
+        async def cancel_video() -> None:
+            if video_task is not None and not video_task.done():
                 video_task.cancel()
                 await asyncio.gather(video_task, return_exceptions=True)
+
+        while True:
+            try:
+                item = await segments.get()
+            except BaseException:
+                await cancel_video()
+                raise
+            if item is _SEGMENT_END:
+                if not started:
+                    return None
+                assert audio_queue is not None and video_task is not None
+                await self._put_render_audio(audio_queue, None, video_task)
+                await video_task
+                if runtime.audio_samples == utterance_start_samples:
+                    raise ServiceError("tts", "empty PCM stream", retryable=False)
+                return samples_to_pts_us(runtime.audio_samples, self.config.tts_sample_rate)
+            assert isinstance(item, str)
+            if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
+                await cancel_video()
+                return None
+            if not started:
+                if session.media is None or not session.media.is_open:
+                    raise ServiceError("render", "media channel is not connected", retryable=False)
+                if session.media is not None:
+                    session.media.set_generation(generation)
+                await self._set_state(session, State.SPEAKING, reason="tts.first-segment")
+                await session.send(
+                    SpeakStart(utteranceId=utterance_id, mediaGeneration=generation)
+                )
+                started = True
+                utterance_base_pts = samples_to_pts_us(
+                    runtime.audio_samples, self.config.tts_sample_rate
+                )
+                utterance_start_samples = runtime.audio_samples
+                audio_queue = asyncio.Queue(maxsize=self.config.render_audio_queue_size)
+                video_task = asyncio.create_task(
+                    forward_video(), name=f"render:{utterance_id}"
+                )
+            assert audio_queue is not None and video_task is not None
+            try:
+                await self._synthesize_segment(
+                    session,
+                    runtime,
+                    audio_queue,
+                    video_task,
+                    item,
+                    utterance_id=utterance_id,
+                    generation=generation,
+                )
+            except BaseException:
+                await cancel_video()
+                raise
+
+    async def _synthesize_segment(
+        self,
+        session: Session,
+        runtime: _Runtime,
+        audio_queue: asyncio.Queue[bytes | None],
+        video_task: asyncio.Task[None],
+        text: str,
+        *,
+        utterance_id: str,
+        generation: int,
+    ) -> None:
+        pending = bytearray()
+        frame_bytes = (
+            self.config.tts_sample_rate * self.config.audio_frame_ms // 1000 * 2
+        )
+        async for chunk in self.tts.stream(
+            text,
+            voice_id=session.voice_id,
+            session_id=session.id,
+            utterance_id=utterance_id,
+            sample_rate=self.config.tts_sample_rate,
+        ):
+            if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
+                return
+            pending.extend(chunk)
+            while len(pending) >= frame_bytes:
+                pcm = bytes(pending[:frame_bytes])
+                del pending[:frame_bytes]
+                await self._forward_pcm(session, runtime, audio_queue, video_task, pcm)
+        if len(pending) % 2:
+            raise ServiceError("tts", "odd-length s16le PCM stream", retryable=False)
+        if pending:
+            await self._forward_pcm(
+                session, runtime, audio_queue, video_task, bytes(pending)
+            )
+
+    async def _forward_pcm(
+        self,
+        session: Session,
+        runtime: _Runtime,
+        audio_queue: asyncio.Queue[bytes | None],
+        video_task: asyncio.Task[None],
+        pcm: bytes,
+    ) -> None:
+        pts_us = samples_to_pts_us(runtime.audio_samples, self.config.tts_sample_rate)
+        assert session.media is not None
+        await session.media.send_audio(pcm, pts_us)
+        await self._put_render_audio(audio_queue, pcm, video_task)
+        runtime.audio_samples += pcm_bytes_to_samples(len(pcm))
+
+    @staticmethod
+    async def _put_render_audio(
+        queue: asyncio.Queue[bytes | None],
+        chunk: bytes | None,
+        video_task: asyncio.Task[None],
+    ) -> None:
+        if video_task.done():
+            await video_task
+        put_task = asyncio.create_task(queue.put(chunk))
+        done, _ = await asyncio.wait(
+            {put_task, video_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if video_task in done:
+            put_task.cancel()
+            await asyncio.gather(put_task, return_exceptions=True)
+            await video_task
+        await put_task
 
     async def _set_state(self, session: Session, target: State, *, reason: str) -> None:
         if session.fsm.state is target:

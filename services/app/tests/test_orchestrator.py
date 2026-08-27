@@ -101,10 +101,13 @@ class FakeTTS:
 class FakeRender:
     def __init__(self):
         self.aborted = []
+        self.calls = 0
+        self.audio_chunks = []
 
     async def stream(self, audio, **kwargs):
-        async for _ in audio:
-            pass
+        self.calls += 1
+        async for chunk in audio:
+            self.audio_chunks.append(chunk)
         yield RenderFrame(FrameType.VIDEO_CONFIG, 0, b"cfg")
         yield RenderFrame(FrameType.VIDEO_KEY, 0, b"idr")
 
@@ -124,12 +127,12 @@ def make_session():
     return session, control
 
 
-def make_orchestrator(*, asr=None, llm=None):
+def make_orchestrator(*, asr=None, llm=None, tts=None, render=None):
     return PipelineOrchestrator(
         asr or FakeASR(),
         llm or FakeLLM(),
-        FakeTTS(),
-        FakeRender(),
+        tts or FakeTTS(),
+        render or FakeRender(),
         config=Settings(max_reply_chars=120),
     )
 
@@ -151,17 +154,63 @@ async def test_text_runs_full_streaming_pipeline():
     await wait_for_reply(orchestrator, session)
 
     types = [message["type"] for message in control.messages]
-    assert types == ["state", "llm.delta", "state", "speak.start", "speak.stop", "state"]
-    assert session.fsm.state is State.LISTENING
+    assert types == ["state", "llm.delta", "state", "speak.start", "speak.stop"]
+    assert session.fsm.state is State.SPEAKING
     speak_start = next(message for message in control.messages if message["type"] == "speak.start")
     assert speak_start["mediaGeneration"] == 1
+    speak_stop = next(message for message in control.messages if message["type"] == "speak.stop")
+    assert speak_stop["reason"] == "finished"
+    assert speak_stop["finalPtsUs"] == 10_000
     assert [(turn.role, turn.text) for turn in session.history] == [
         ("user", "介绍一下你自己"),
-        ("assistant", "你好，很高兴见到你。"),
     ]
     media = session.media
     assert any(frame[0] is FrameType.AUDIO for frame in media.frames)  # type: ignore[union-attr]
     assert any(frame[0] is FrameType.VIDEO_KEY for frame in media.frames)  # type: ignore[union-attr]
+
+    await orchestrator.playback_finished(session, speak_stop["utteranceId"])
+    assert session.fsm.state is State.LISTENING
+    assert control.messages[-1] == {"type": "state", "value": "listening"}
+    assert [(turn.role, turn.text) for turn in session.history] == [
+        ("user", "介绍一下你自己"),
+        ("assistant", "你好，很高兴见到你。"),
+    ]
+
+
+async def test_multiple_segments_share_one_render_stream_and_keep_order():
+    render = FakeRender()
+    orchestrator = make_orchestrator(
+        llm=FakeLLM(("第一段内容。第二段内容。第三段内容。",)),
+        render=render,
+    )
+    session, control = make_session()
+
+    await orchestrator.submit_text(session, "连续回答")
+    await wait_for_reply(orchestrator, session)
+
+    assert render.calls == 1
+    assert render.audio_chunks == [b"\x01\x00" * 240] * 3
+    audio_pts = [pts for kind, pts, _ in session.media.frames if kind is FrameType.AUDIO]
+    assert audio_pts == [0, 10_000, 20_000]  # type: ignore[union-attr]
+    stop = next(message for message in control.messages if message["type"] == "speak.stop")
+    assert stop["finalPtsUs"] == 30_000
+
+
+async def test_interrupt_while_waiting_for_playback_commits_only_spoken_prefix():
+    orchestrator = make_orchestrator()
+    session, control = make_session()
+    await orchestrator.submit_text(session, "开始回答")
+    await wait_for_reply(orchestrator, session)
+    utterance = session.interrupt.current
+    assert utterance is not None
+    utterance.spoken_chars = 2
+
+    await orchestrator.interrupt(session, reason="manual")
+
+    assert session.fsm.state is State.LISTENING
+    assert session.history[-1].text == "你好……（被用户打断）"
+    stops = [message for message in control.messages if message["type"] == "speak.stop"]
+    assert [message["reason"] for message in stops] == ["finished", "interrupted"]
 
 
 async def test_pcm_reaches_asr_and_final_starts_reply():

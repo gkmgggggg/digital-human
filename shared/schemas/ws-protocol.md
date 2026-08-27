@@ -1,4 +1,4 @@
-# 浏览器实时传输协议 v0.3
+# 浏览器实时传输协议 v0.4
 
 > 状态：当前实现契约
 > 完整说明与时序：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -32,6 +32,7 @@
 | `text.input` | `text` | string，1～500 字符 | 无麦文本输入 |
 | `interrupt` | — | — | 手动打断 |
 | `playback.progress` | `utteranceId`, `spokenChars` | 字符数 ≥0 | 回报实际播放进度 |
+| `playback.finished` | `utteranceId` | 当前发言 | 已播放到服务端声明的最终音频 PTS |
 | `session.end` | — | — | 结束会话 |
 
 ## 服务端 → 客户端控制消息
@@ -43,7 +44,7 @@
 | `llm.delta` | `text` | 回复增量文本 |
 | `state` | `value` | `idle` / `listening` / `thinking` / `speaking` |
 | `speak.start` | `utteranceId`, `mediaGeneration` | 开始播报并声明允许播放的媒体代际 |
-| `speak.stop` | `utteranceId`, `reason` | `finished` / `interrupted` |
+| `speak.stop` | `utteranceId`, `reason`, `finalPtsUs` | `finished` 携带最终音频 PTS；`interrupted` 不携带 |
 | `error` | `code`, `msg` | 结构化错误 |
 
 `session.ready` 示例：
@@ -85,12 +86,15 @@ DataChannel 每条二进制消息承载一个完整应用帧。基础媒体帧�
 | `0x10` | C→S `audio` | PCM s16le 16kHz mono，推荐 20ms/包 |
 
 客户端只播放与最新 `speak.start.mediaGeneration` 相同的下行帧。未收到
-`speak.start` 的未来代际帧可有界暂存；旧代际必须丢弃。收到 `speak.stop` 后立即停止
-音频、清空视频队列、重置解码器并拒绝旧代际。
+`speak.start` 的未来代际帧可有界暂存；旧代际必须丢弃。收到
+`speak.stop(reason=interrupted)` 后立即停止音频、清空视频队列、重置解码器并拒绝旧代际。
+收到 `speak.stop(reason=finished)` 后继续接收当前代际媒体，直到音频播放到 `finalPtsUs`，
+再清理媒体并发送 `playback.finished`。服务端收到确认后才从 speaking 切回 listening。
 
-两个 DataChannel 均使用 300ms 部分可靠有序传输。音频和视频分通道，避免大视频帧
-阻塞音频；控制 WebSocket 独立，因此打断不受 SCTP 媒体队列影响。当前媒体仍由应用层
-Web Audio/WebCodecs 按统一微秒 PTS 同步，并非 WebRTC RTP Track。
+`audio` DataChannel 使用可靠有序传输，保证最终 PTS 前的 PCM 不因过期而缺失；`video`
+DataChannel 使用 300ms 部分可靠有序传输，允许过期画面让位于实时性。音频和视频分通道，
+避免大视频帧阻塞音频；控制 WebSocket 独立，因此打断不受 SCTP 媒体队列影响。当前媒体
+仍由应用层 Web Audio/WebCodecs 按统一微秒 PTS 同步，并非 WebRTC RTP Track。
 
 ## 错误码
 

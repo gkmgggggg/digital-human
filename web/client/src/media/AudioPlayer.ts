@@ -19,6 +19,9 @@ export class AudioPlayer {
   private nextTimeSec = 0
   private scheduled = new Set<AudioBufferSourceNode>()
   private playedSamples = 0
+  private receivedUntilPtsUs = -1
+  private finishTargetPtsUs: number | null = null
+  private finishCallback: (() => void) | null = null
   private readonly jitterSec: number
   private readonly outputGain: GainNode
 
@@ -68,9 +71,20 @@ export class AudioPlayer {
       this.scheduled.delete(src)
       this.playedSamples += samples
       this.opts.onProgress?.(this.playedSamples)
+      this.checkFinished()
     }
 
     this.nextTimeSec += buf.duration
+    const endPtsUs = ptsUs + Math.round((samples * 1_000_000) / this.opts.sampleRate)
+    this.receivedUntilPtsUs = Math.max(this.receivedUntilPtsUs, endPtsUs)
+    this.checkFinished()
+  }
+
+  /** 正常生产完成：继续接收和播放，直到最终 PCM PTS 真正排空。 */
+  finishAt(finalPtsUs: number, callback: () => void): void {
+    this.finishTargetPtsUs = finalPtsUs
+    this.finishCallback = callback
+    this.checkFinished()
   }
 
   /**
@@ -102,11 +116,26 @@ export class AudioPlayer {
     this.scheduled.clear()
     this.nextTimeSec = 0
     this.playedSamples = 0
+    this.receivedUntilPtsUs = -1
+    this.finishTargetPtsUs = null
+    this.finishCallback = null
     this.clock.reset()
   }
 
   get queuedSec(): number {
     return Math.max(0, this.nextTimeSec - this.ctx.currentTime)
+  }
+
+  private checkFinished(): void {
+    if (
+      this.finishTargetPtsUs === null ||
+      this.receivedUntilPtsUs < this.finishTargetPtsUs ||
+      this.scheduled.size > 0
+    ) return
+    const callback = this.finishCallback
+    this.finishTargetPtsUs = null
+    this.finishCallback = null
+    callback?.()
   }
 }
 

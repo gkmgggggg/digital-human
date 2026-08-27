@@ -38,7 +38,6 @@ export class RtcTransport implements Transport {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers })
     const audio = pc.createDataChannel('audio', {
       ordered: true,
-      maxPacketLifeTime: 300,
     })
     const video = pc.createDataChannel('video', {
       ordered: true,

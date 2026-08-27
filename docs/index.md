@@ -26,7 +26,7 @@
 | [`release-notes/`](release-notes/index.md) | 已发布版本的用户可见变化与迁移提示 | 是 |
 | [`../plans/`](../plans/index.md) | 迭代计划、待办、探索和临时方案 | 否，完成后归档或沉淀 |
 | [`../tests/`](../tests/index.md) | 测试策略、验证边界、测试资产入口 | 测试基线 |
-| [`../shared/schemas/`](../shared/schemas/) | 控制 WebSocket、WebRTC 媒体帧和推理 HTTP 协议 | 可执行契约的权威来源 |
+| [`../shared/schemas/`](../shared/schemas/) | 控制 WebSocket、WebRTC 媒体帧和内部推理流协议 | 可执行契约的权威来源 |
 
 ## 文档优先级
 

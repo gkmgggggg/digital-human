@@ -23,8 +23,9 @@
 ## 决定
 
 浏览器媒体改用单个 `RTCPeerConnection` 下的 `audio`、`video` 两个 SCTP DataChannel。
-控制、字幕、状态和打断继续使用独立 WebSocket；SDP 通过 HTTP 一次性交换。媒体使用
-300ms 部分可靠有序传输，继续以应用层 PTS、Web Audio 与 WebCodecs 同步。
+控制、字幕、状态和打断继续使用独立 WebSocket；SDP 通过 HTTP 一次性交换。音频使用
+可靠有序传输，视频使用 300ms 部分可靠有序传输；继续以应用层 PTS、Web Audio 与
+WebCodecs 同步。正常播放排空语义由 ADR-0003 补充。
 
 下行帧增加 `mediaGeneration`，并由 `speak.start` 声明当前代际，确保打断前已经进入
 SCTP 缓冲的媒体不会在新一轮被播放。当前方案明确不是 RTP Track；后续若需要浏览器

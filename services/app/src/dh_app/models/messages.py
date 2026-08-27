@@ -1,4 +1,4 @@
-"""控制通道消息模型（浏览器传输协议 v0.3）。
+"""控制通道消息模型（浏览器传输协议 v0.4）。
 
 这些模型是后端运行时校验来源。当前前端 TypeScript 类型仍为手工同步；
 字段变更必须同时更新 shared/schemas、前端类型和两端测试。
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..config import WebRTCIceServer
 from ..pipeline.fsm import State
@@ -44,12 +44,19 @@ class PlaybackProgress(BaseModel):
     spokenChars: int = Field(ge=0)
 
 
+class PlaybackFinished(BaseModel):
+    """客户端确认正常发言已经播放到服务端声明的最终音频 PTS。"""
+
+    type: Literal["playback.finished"] = "playback.finished"
+    utteranceId: str
+
+
 class SessionEnd(BaseModel):
     type: Literal["session.end"] = "session.end"
 
 
 ClientMessage = Annotated[
-    SessionStart | TextInput | Interrupt | PlaybackProgress | SessionEnd,
+    SessionStart | TextInput | Interrupt | PlaybackProgress | PlaybackFinished | SessionEnd,
     Field(discriminator="type"),
 ]
 
@@ -95,6 +102,15 @@ class SpeakStop(BaseModel):
     type: Literal["speak.stop"] = "speak.stop"
     utteranceId: str
     reason: Literal["finished", "interrupted"]
+    finalPtsUs: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_final_pts(self) -> SpeakStop:
+        if self.reason == "finished" and self.finalPtsUs is None:
+            raise ValueError("finished speak.stop requires finalPtsUs")
+        if self.reason == "interrupted" and self.finalPtsUs is not None:
+            raise ValueError("interrupted speak.stop must not include finalPtsUs")
+        return self
 
 
 class ErrorCode:

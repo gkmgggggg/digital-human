@@ -1,7 +1,7 @@
 # 后端接口参考
 
 > 状态：当前实现基线<br>
-> 版本：app v0.1.0 / 浏览器传输 v0.3 / 推理 HTTP v0.1<br>
+> 版本：app v0.1.0 / 浏览器传输 v0.4 / 推理流协议 v0.3<br>
 > 最后复核：2026-08-27<br>
 > 实现：`services/app/src/dh_app/`
 
@@ -15,7 +15,7 @@
 | ASR/LLM/TTS/render 客户端 | 已实现并有 mock 测试 | app 侧请求和流解析已实现 |
 | ASR 服务端 | 协议网关、测试和容器部署已实现 | 实现位于 `services/asr-svc` |
 | TTS 服务端 | 协议网关、测试和容器部署已实现 | 目标 GPU 构建、模型输出与延迟尚待实机验证 |
-| render 服务端 | 仅有契约和部署说明 | 不能据此假定模型服务已可启动 |
+| render 服务端 | WebSocket 协议网关、测试和原生 MuseTalk/NVENC 后端已实现 | 目标 GPU 长回复与延迟尚待实机验证 |
 | LLM 服务端 | 使用 vLLM/OpenAI 兼容服务 | 仓库只保存部署说明 |
 | RAG、管理后台 API | 未实现 | 当前没有可调用路由 |
 
@@ -53,7 +53,7 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | LLM | `POST` | `/v1/abort` | 取消请求 |
 | TTS | `POST` | `/v1/tts/stream` | JSON → PCM 字节流 |
 | TTS | `POST` | `/v1/abort` | 取消请求 |
-| render | `POST` | `/v1/render/stream` | PCM 请求流 → H.264 业务帧流 |
+| render | `WS` | `/v1/render/stream` | PCM 二进制消息 ↔ H.264 业务帧消息 |
 | render | `POST` | `/v1/abort` | 取消请求 |
 
 路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
@@ -181,6 +181,16 @@ POST /api/webrtc/offer/{sessionId}
 }
 ```
 
+#### `playback.finished`
+
+客户端收到正常 `speak.stop` 后继续接收并播放当前媒体代际；音频播放到 `finalPtsUs` 后发送：
+
+```json
+{"type":"playback.finished","utteranceId":"u_4a11c07335ce"}
+```
+
+服务端只接受当前等待排空发言的确认，随后提交完整助手历史并切回 `listening`。迟到或重复确认会被忽略。
+
 | 字段 | 类型 | 约束 |
 |---|---|---|
 | `type` | `playback.progress` | 固定值 |
@@ -277,13 +287,14 @@ POST /api/webrtc/offer/{sessionId}
 {
   "type": "speak.stop",
   "utteranceId": "u_4a11c07335ce",
-  "reason": "interrupted"
+  "reason": "finished",
+  "finalPtsUs": 2840000
 }
 ```
 
 `reason` 只能是：
 
-- `finished`：回复流水线正常完成；
+- `finished`：媒体生产完成，必须携带 `finalPtsUs`；客户端继续播放到该位置，不立即清队列；
 - `interrupted`：用户或新输入中断。客户端必须立即停止音频排期、清空视频队列并重置解码器。
 
 #### `error`
@@ -370,7 +381,7 @@ PeerConnection 包含两个由浏览器创建的部分可靠有序 DataChannel�
 | 13 | `length` | `payload` | 最大 8 MiB |
 
 `length` 必须与基础帧的实际 payload 字节数完全一致。DataChannel message 边界就是应用帧
-边界；这与 render HTTP 响应可以任意拆包、粘包不同。
+边界；render WebSocket 下行同样允许业务记录跨消息拆包、粘包。
 
 ### 5.3 帧类型
 
@@ -440,11 +451,13 @@ sequenceDiagram
     A-->>C: state(speaking) + speak.start(mediaGeneration)
     A->>T: POST /v1/tts/stream
     T-->>A: PCM stream
-    A->>R: POST /v1/render/stream (same PCM stream)
+    A->>R: WS /v1/render/stream（每个 utterance 一条连续流）
     A-->>C: audio DC: AUDIO frames
     R-->>A: VIDEO_CONFIG / VIDEO frames
     A-->>C: video DC: VIDEO_CONFIG / VIDEO frames
-    A-->>C: speak.stop(finished) + state(listening)
+    A-->>C: speak.stop(finished, finalPtsUs)
+    C->>A: playback.finished
+    A-->>C: state(listening)
 ```
 
 ## 7. ASR 内部接口
@@ -608,7 +621,7 @@ vLLM 的兼容补充；空值表示不发送该字段。
 
 默认基址：`DH_RENDER_ENDPOINT=http://127.0.0.1:19004`
 
-### 10.1 `POST /v1/render/stream`
+### 10.1 `WS /v1/render/stream`
 
 查询参数：
 
@@ -620,16 +633,11 @@ vLLM 的兼容补充；空值表示不发送该字段。
 | `sample_rate` | integer | 默认 24000 |
 | `format` | string | `s16le` |
 
-请求头：
+连接建立后，app 将一个 utterance 的所有 TTS 分句按顺序作为二进制 s16le PCM 消息发送。
+消息边界没有 PCM 业务含义；输入结束时发送 `{"type":"input.end"}`。render-svc 可以在输入
+仍持续到达时并行返回视频，因此不会等待完整回复。
 
-```http
-Content-Type: application/octet-stream
-Accept: application/x-dh-media-stream
-```
-
-请求体是与发送给浏览器相同的 TTS PCM 字节流。HTTP chunk 边界没有业务含义。
-
-响应由连续媒体记录组成：
+二进制下行消息由连续媒体记录组成：
 
 ```text
 [1B type][8B relative_pts_us][4B payload_length][payload] ...
@@ -643,9 +651,9 @@ Accept: application/x-dh-media-stream
 | `0x02` | H.264 IDR |
 | `0x03` | H.264 非关键帧 |
 
-app 解析器支持任意 HTTP 拆包和粘包。单帧 payload 最大 8 MiB；流结束时存在残缺记录会被视为协议错误。其他合法 framing 类型会被忽略，未知 type 会导致解析错误。
+app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 payload 最大 8 MiB；流结束时存在残缺记录会被视为协议错误。其他合法 framing 类型会被忽略，未知 type 会导致解析错误。
 
-`relative_pts_us` 相对于当前 TTS 分句起点。app 在转发浏览器前转换为连续的会话输出 PTS。
+`relative_pts_us` 相对于当前完整 utterance 起点。app 在转发浏览器前转换为连续的会话输出 PTS。
 
 ### 10.2 `POST /v1/abort`
 

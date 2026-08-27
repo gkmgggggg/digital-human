@@ -16,6 +16,7 @@ from ..models.messages import (
     ErrorCode,
     ErrorMessage,
     Interrupt,
+    PlaybackFinished,
     PlaybackProgress,
     SessionEnd,
     SessionReady,
@@ -89,6 +90,9 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
             # 只接受当前发言的进度回报，避免旧发言的迟到消息污染截断点
             if cur and cur.id == msg.utteranceId:
                 cur.spoken_chars = msg.spokenChars
+
+        case PlaybackFinished():
+            await orchestrator.playback_finished(session, msg.utteranceId)
 
         case TextInput():
             await orchestrator.submit_text(session, msg.text)

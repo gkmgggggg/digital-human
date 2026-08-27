@@ -15,8 +15,8 @@
 | `pipeline/segmenter.py` | LLM 流式分句，首句抢首帧 |
 | `pipeline/fsm.py` | 会话状态机 |
 | `pipeline/interrupt.py` | 打断控制 + 代际号 + 截断点记录 |
-| `pipeline/orchestrator.py` | ASR→LLM→分句→TTS/render 全流式编排 |
-| `clients/` | ASR/LLM/TTS/render 异步流客户端 + abort |
+| `pipeline/orchestrator.py` | ASR→LLM→分句→有界 TTS 预取→单 utterance render 流 |
+| `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
 
 ## 待实现
@@ -35,3 +35,6 @@ uv run uvicorn dh_app.main:app --reload --port 18080
 
 同网段开发可使用 host ICE candidate。跨 NAT 或受限网络通过
 `DH_WEBRTC_ICE_SERVERS` 配置 STUN/TURN JSON；生产 TURN 应使用短期凭据。
+
+`DH_RENDER_AUDIO_QUEUE_SIZE` 控制送入单 utterance render 流的 20ms PCM 预取帧数，默认
+16（约 320ms）。正常 `speak.stop(finished)` 不清空浏览器媒体；客户端排空到最终 PTS 后确认完成。

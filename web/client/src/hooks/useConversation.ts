@@ -84,11 +84,28 @@ export function useConversation(
         s.startUtterance(msg.utteranceId)
         break
       case 'speak.stop':
-        // 无论正常结束还是被打断，都要停掉在途媒体
-        transport.current?.rejectGeneration()
-        player.current?.stopAll()
-        renderer.current?.reset()
-        s.endUtterance()
+        if (msg.reason === 'interrupted') {
+          transport.current?.rejectGeneration()
+          player.current?.stopAll()
+          renderer.current?.reset()
+          s.endUtterance()
+          break
+        }
+        {
+          const finish = () => {
+            if (store.getState().utteranceId !== msg.utteranceId) return
+            control.current?.send({
+              type: 'playback.finished',
+              utteranceId: msg.utteranceId,
+            })
+            transport.current?.rejectGeneration()
+            player.current?.stopAll()
+            renderer.current?.reset()
+            store.getState().endUtterance()
+          }
+          if (player.current) player.current.finishAt(msg.finalPtsUs, finish)
+          else finish()
+        }
         break
       case 'error':
         s.setError(`${msg.code}: ${msg.msg}`)

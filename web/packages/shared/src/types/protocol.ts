@@ -1,5 +1,5 @@
 /**
- * 控制通道协议 v0.3 —— 与后端 dh_app/models/messages.py 一一对应。
+ * 控制通道协议 v0.4 —— 与后端 dh_app/models/messages.py 一一对应。
  *
  * 后续接入 openapi-typescript 自动生成后，本文件改为生成产物，
  * 现阶段手写以便前后端并行开发。CI 需校验二者未漂移。
@@ -19,6 +19,7 @@ export type ClientMessage =
   | { type: 'text.input'; text: string }
   | { type: 'interrupt' }
   | { type: 'playback.progress'; utteranceId: string; spokenChars: number }
+  | { type: 'playback.finished'; utteranceId: string }
   | { type: 'session.end' }
 
 // ── 服务端 → 客户端 ──
@@ -36,7 +37,8 @@ export type ServerMessage =
   | { type: 'llm.delta'; text: string }
   | { type: 'state'; value: SessionState }
   | { type: 'speak.start'; utteranceId: string; mediaGeneration: number }
-  | { type: 'speak.stop'; utteranceId: string; reason: 'finished' | 'interrupted' }
+  | { type: 'speak.stop'; utteranceId: string; reason: 'finished'; finalPtsUs: number }
+  | { type: 'speak.stop'; utteranceId: string; reason: 'interrupted'; finalPtsUs?: never }
   | { type: 'error'; code: ErrorCode; msg: string }
 
 export type ErrorCode =

@@ -9,6 +9,7 @@
 - [TTS 服务部署计划](tts-deployment.md)：CosyVoice 2 协议网关、GPU 容器、音色和实机验收。
 - [前端声音控制](frontend-sound-control.md)：已完成的数字人输出音量、静音与恢复方案及验证边界。
 - [WebRTC 媒体迁移](webrtc-media-migration.md)：已完成的浏览器媒体 DataChannel 迁移及实机验证边界。
+- [连续发言媒体流水线](continuous-utterance-media.md)：单 utterance render 流、有限预取和客户端自然排空。
 
 ## 新计划模板
 

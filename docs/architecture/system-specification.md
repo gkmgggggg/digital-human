@@ -4,7 +4,7 @@
 > 最后复核：2026-08-27
 > 协议权威来源：`shared/schemas/`
 
-> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP + SSE 内部通信**
+> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信**
 >
 > 传输决策与边界见 [ADR-0002](decisions/0002-webrtc-datachannel-media.md)。
 
@@ -22,7 +22,7 @@
 | 前端解码 | **WebCodecs** `VideoDecoder` + Web Audio API | Chrome/Edge 94+ |
 | 前端采集 | `getUserMedia` + **AudioWorklet** | — |
 | 服务端编码 | NVENC（在 render-svc 内） | — |
-| 内部通信 | HTTP/1.1 + SSE + chunked | — |
+| 内部通信 | HTTP/1.1 + SSE；ASR/render 使用 WebSocket | — |
 | 校验 | Pydantic v2 | — |
 | 可观测 | OpenTelemetry → VictoriaTraces | — |
 
@@ -46,8 +46,8 @@ flowchart LR
     LLM -- "SSE token 流" --> A
     A -- "HTTP<br/>分句文本" --> TTS[tts-svc]
     TTS -- "chunked<br/>PCM 块" --> A
-    A -- "HTTP chunked<br/>PCM" --> R[render-svc]
-    R -- "chunked<br/>H.264 NAL" --> A
+    A -- "WebSocket binary<br/>PCM" --> R[render-svc]
+    R -- "WebSocket binary<br/>H.264 NAL" --> A
     A <--> Q[(Qdrant)]
 ```
 
@@ -74,7 +74,7 @@ render-svc 进程内：
                             NVENC 硬编码（4090 独立编码器）
                                   ↓
                           H.264 NAL ~2-4 Mbps
-                                  ↓ HTTP chunked
+                                  ↓ WebSocket binary
                                  app
                                   ↓ WebRTC video DataChannel（加代际与 PTS 头）
                                浏览器
@@ -83,7 +83,7 @@ render-svc 进程内：
 ```
 
 **收益**：
-1. 全链路带宽 ~0.5 MB/s，HTTP chunked 与 WebRTC DataChannel 都可承载
+1. 全链路带宽 ~0.5 MB/s，内部 WebSocket 与浏览器 WebRTC DataChannel 都可承载
 2. NVENC 是 4090 上**独立于 CUDA 核心**的硬件编码器，编码不占推理算力
 3. 浏览器端 WebCodecs 直接硬解 H.264，**不经 MSE 缓冲** —— 这是延迟最低的路径
 
@@ -214,7 +214,7 @@ getUserMedia({ audio: {
 
 | 通道 | 端点/标签 | 帧类型 | 内容 |
 |---|---|---|---|
-| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.3 |
+| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.4 |
 | **信令** | `POST /api/webrtc/offer/{session_id}` | JSON SDP | 非 trickle offer/answer |
 | **音频媒体** | WebRTC `audio` | 二进制 | 上行 16k PCM、下行 24k PCM |
 | **视频媒体** | WebRTC `video` | 二进制 | 下行 H.264 配置、IDR 与增量帧 |
@@ -235,14 +235,14 @@ type: 0x01 音频 PCM (s16le)
 
 首个视频帧前需以 `0x04` 下发 SPS/PPS，具体格式以 `shared/schemas/ws-protocol.md` 为准。
 
-### 6.2 内部：HTTP + SSE
+### 6.2 内部：HTTP/SSE + 全双工 WebSocket
 
 | 调用 | 方法 | 流式方式 |
 |---|---|---|
 | `app ↔ asr-svc` | `WS /v1/asr/stream` | 二进制 PCM 上行，JSON partial/final 下行，单连接全双工 |
 | `app → vLLM` | `POST /v1/chat/completions` | **SSE**（OpenAI 兼容），`stream=true` |
 | `app → tts-svc` | `POST /v1/tts/stream` | 响应 **chunked** 二进制 PCM 块 |
-| `app → render-svc` | `POST /v1/render/stream` | 请求 chunked PCM，响应 **chunked** H.264 NAL |
+| `app ↔ render-svc` | `WS /v1/render/stream` | 二进制 PCM 上行，H.264 媒体记录下行 |
 | `app → 各服务` | `POST /v1/abort` | **打断专用，独立连接，不排队** |
 
 > `/v1/abort` 必须是独立 HTTP 连接。若复用连接池，打断信号会排在正在传输的响应之后 —— 这个坑很隐蔽，务必注意。

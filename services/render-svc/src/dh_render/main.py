@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import queue
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
@@ -162,6 +163,43 @@ def create_app(
             headers={"cache-control": "no-store", "x-accel-buffering": "no"},
         )
 
+    @app.websocket("/v1/render/stream")
+    async def render_stream_ws(
+        websocket: WebSocket,
+        avatar_id: str = Query(min_length=1, max_length=128),
+        session_id: str = Query(min_length=1, max_length=128),
+        utterance_id: str = Query(min_length=1, max_length=128),
+        sample_rate: int = Query(),
+        format: str = Query(),
+    ) -> None:
+        backend: RendererBackend = websocket.app.state.backend
+        if format != "s16le" or sample_rate != config.sample_rate:
+            await websocket.close(code=1008, reason="invalid audio format or sample rate")
+            return
+        if avatar_id not in backend.avatar_ids:
+            await websocket.close(code=1008, reason="unknown avatar_id")
+            return
+
+        key = (session_id, utterance_id)
+        active = ActiveStream()
+        try:
+            await registry.register(key, active)
+        except RuntimeError:
+            await websocket.close(code=1008, reason="render stream already active")
+            return
+
+        await websocket.accept()
+        await _stream_media_ws(
+            websocket,
+            backend,
+            avatar_id,
+            session_id,
+            active=active,
+            key=key,
+            registry=registry,
+            capacity=websocket.app.state.capacity,
+        )
+
     @app.post("/v1/abort")
     async def abort(payload: AbortRequest) -> dict[str, bool]:
         return {
@@ -202,8 +240,8 @@ async def _stream_media(
                     if active.aborted.is_set():
                         break
                     if chunk:
-                        session.push_pcm(chunk)
-                session.finish_input()
+                        await asyncio.to_thread(session.push_pcm, chunk)
+                await asyncio.to_thread(session.finish_input)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -238,6 +276,90 @@ async def _stream_media(
             await asyncio.to_thread(session.close)
             capacity.release()
         await registry.unregister(key, active)
+
+
+async def _stream_media_ws(
+    websocket: WebSocket,
+    backend: RendererBackend,
+    avatar_id: str,
+    session_id: str,
+    *,
+    active: ActiveStream,
+    key: tuple[str, str],
+    registry: StreamRegistry,
+    capacity: asyncio.Semaphore,
+) -> None:
+    session = None
+    receiver: asyncio.Task[None] | None = None
+    acquired = False
+    try:
+        await capacity.acquire()
+        acquired = True
+        if active.aborted.is_set():
+            return
+        session = await asyncio.to_thread(backend.create_session, avatar_id, session_id)
+
+        async def receive_audio() -> None:
+            assert session is not None
+            try:
+                while not active.aborted.is_set():
+                    message = await websocket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        active.aborted.set()
+                        session.abort()
+                        return
+                    pcm = message.get("bytes")
+                    if pcm:
+                        await asyncio.to_thread(session.push_pcm, pcm)
+                        continue
+                    raw = message.get("text")
+                    if raw is None:
+                        continue
+                    try:
+                        control = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError("invalid render control message") from exc
+                    if control == {"type": "input.end"}:
+                        await asyncio.to_thread(session.finish_input)
+                        return
+                    raise ValueError("unsupported render control message")
+            except WebSocketDisconnect:
+                active.aborted.set()
+                session.abort()
+
+        receiver = asyncio.create_task(receive_audio(), name=f"render-receive-{key[1]}")
+        await websocket.send_bytes(encode_record(FrameType.VIDEO_CONFIG, 0, b""))
+        while not active.aborted.is_set():
+            try:
+                item = await asyncio.to_thread(session.next_frame, 0.1)
+            except queue.Empty:
+                if receiver.done():
+                    error = receiver.exception()
+                    if error is not None:
+                        raise error
+                continue
+            if item is DONE:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            frame_type = FrameType.VIDEO_KEY if item.key else FrameType.VIDEO_DELTA
+            await websocket.send_bytes(encode_record(frame_type, item.pts_us, item.payload))
+        if not active.aborted.is_set():
+            await websocket.close(code=1000)
+    except WebSocketDisconnect:
+        active.aborted.set()
+    finally:
+        active.aborted.set()
+        if receiver is not None and not receiver.done():
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)
+        if session is not None:
+            await asyncio.to_thread(session.close)
+        if acquired:
+            capacity.release()
+        await registry.unregister(key, active)
+        with suppress(RuntimeError, WebSocketDisconnect):
+            await websocket.close(code=1000)
 
 
 app = create_app()

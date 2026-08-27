@@ -1,4 +1,4 @@
-# 推理服务流协议 v0.2
+# 推理服务流协议 v0.3
 
 > 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -15,7 +15,7 @@
 | LLM | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | TTS | `POST` | `/v1/tts/stream` | JSON | 原始 PCM 字节流 |
 | TTS | `POST` | `/v1/abort` | JSON | 响应体忽略 |
-| render | `POST` | `/v1/render/stream` | 原始 PCM 字节流 | 自描述媒体记录流 |
+| render | `WS` | `/v1/render/stream` | 二进制 PCM 消息 | 二进制自描述媒体记录消息 |
 | render | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 
 路径表以默认配置的最终 URL 表示。LLM 客户端实际使用配置基址加 `/chat/completions` 或 `/abort`；默认基址以 `/v1` 结尾。
@@ -116,7 +116,7 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 
 ## Render
 
-### `POST /v1/render/stream`
+### `WS /v1/render/stream`
 
 查询：
 
@@ -124,14 +124,14 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 avatar_id=<avatar-id>&session_id=<session-id>&utterance_id=<utterance-id>&sample_rate=24000&format=s16le
 ```
 
-请求头：
+连接建立后，app 持续发送二进制 s16le PCM 消息。一个 utterance 的所有 TTS 分句必须按序
+写入同一个连接；WebSocket message 不代表 PCM 帧边界。输入自然结束时发送文本消息：
 
-```http
-Content-Type: application/octet-stream
-Accept: application/x-dh-media-stream
+```json
+{"type":"input.end"}
 ```
 
-请求体为原始 s16le PCM 字节流。响应由连续媒体记录组成：
+render-svc 同时返回二进制媒体记录。解析器不得依赖 WebSocket message 与业务记录一一对应：
 
 ```text
 [1B type][8B relative_pts_us][4B payload_length][payload] ...
@@ -143,7 +143,7 @@ Accept: application/x-dh-media-stream
 - `0x02`：H.264 IDR；
 - `0x03`：H.264 非关键帧。
 
-`relative_pts_us` 相对于当前 TTS 分句起点，app 转换为会话输出时间基。流结束时不得残留不完整记录。
+`relative_pts_us` 相对于当前完整 utterance 起点，app 转换为会话输出时间基。流结束时不得残留不完整记录。
 
 ### `POST /v1/abort`
 
@@ -153,7 +153,7 @@ Accept: application/x-dh-media-stream
 
 ## 通用要求
 
-- 流接口返回 2xx；当前没有统一错误响应体 schema。
+- HTTP 流接口返回 2xx；WebSocket 流使用正常关闭表示完成。当前没有统一错误响应体 schema。
 - abort 必须通过独立请求及时处理，不能排在长流响应之后。
 - 推理服务不得持有需要跨请求恢复的业务会话状态。
 - 请求取消、连接断开和 abort 后应立即释放 GPU、响应流及后台任务。

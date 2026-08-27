@@ -125,15 +125,41 @@ async def test_tts_and_render_clients_parse_binary_streams():
     )
 
     async def handler(request: httpx.Request):
-        if request.url.path == "/v1/tts/stream":
-            return httpx.Response(200, content=b"\x00\x01\x02\x03")
-        assert request.url.path == "/v1/render/stream"
-        assert await request.aread() == b"\x00\x01\x02\x03"
-        return httpx.Response(200, content=media)
+        assert request.url.path == "/v1/tts/stream"
+        return httpx.Response(200, content=b"\x00\x01\x02\x03")
+
+    class Connection:
+        def __init__(self):
+            self.sent = []
+            self.audio_ready = asyncio.Event()
+            self.closed = False
+
+        async def send(self, message):
+            self.sent.append(message)
+            if isinstance(message, bytes):
+                self.audio_ready.set()
+
+        async def close(self):
+            self.closed = True
+
+        def __aiter__(self):
+            return self.results()
+
+        async def results(self):
+            await self.audio_ready.wait()
+            yield media[:10]
+            yield media[10:]
+
+    connection = Connection()
+    seen = {}
+
+    async def connector(url, **kwargs):
+        seen["url"] = url
+        return connection
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     tts = TTSClient("http://speech", client=http)
-    render = RenderClient("http://render", client=http)
+    render = RenderClient("http://render", client=http, connector=connector)
     pcm = b"".join(
         [
             chunk
@@ -164,4 +190,7 @@ async def test_tts_and_render_clients_parse_binary_streams():
         (FrameType.VIDEO_CONFIG, b"cfg"),
         (FrameType.VIDEO_KEY, b"idr"),
     ]
+    assert connection.sent == [b"\x00\x01\x02\x03", '{"type": "input.end"}']
+    assert seen["url"].startswith("ws://render/v1/render/stream?")
+    assert connection.closed is True
     await http.aclose()

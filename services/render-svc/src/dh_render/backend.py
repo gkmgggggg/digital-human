@@ -6,6 +6,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -117,6 +118,8 @@ class NativeMuseTalkSession:
         self._input_chunks = 0
         self._input_finished = threading.Event()
         self._stop = threading.Event()
+        self._done = threading.Event()
+        self._finish_lock = threading.Lock()
         self._closed = False
         self._frames_emitted = 0
         self._expected_frames = 0
@@ -179,9 +182,7 @@ class NativeMuseTalkSession:
             self._push_input_frame(block)
         self._expected_frames = (self._input_chunks + 1) // 2
         self._input_finished.set()
-        if self._expected_frames == 0:
-            self._put(_DONE)
-            self._stop.set()
+        self._finish_if_complete()
 
     def next_frame(self, timeout: float) -> EncodedFrame | BaseException | object:
         return self._out.get(timeout=timeout)
@@ -199,6 +200,13 @@ class NativeMuseTalkSession:
             thread.join(timeout=3)
 
     def _push_input_frame(self, pcm: bytes) -> None:
+        while (
+            self.avatar.asr.queue.qsize() >= self.settings.queue_size
+            and not self._stop.is_set()
+        ):
+            time.sleep(0.005)
+        if self._stop.is_set():
+            return
         source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         rendered = self.modules.resample_poly(source, 2, 3).astype(np.float32)
         expected = self.settings.render_sample_rate // 50
@@ -236,12 +244,7 @@ class NativeMuseTalkSession:
                     if not self._put(packet):
                         return
                 self._frames_emitted += 1
-                if (
-                    self._input_finished.is_set()
-                    and self._frames_emitted >= self._expected_frames
-                ):
-                    self._put(_DONE)
-                    self._stop.set()
+                if self._finish_if_complete():
                     return
         except Exception as exc:  # noqa: BLE001
             self._put_error(exc)
@@ -287,6 +290,17 @@ class NativeMuseTalkSession:
 
     def _put_error(self, exc: BaseException) -> None:
         self._put(exc)
+
+    def _finish_if_complete(self) -> bool:
+        if not self._input_finished.is_set() or self._frames_emitted < self._expected_frames:
+            return False
+        with self._finish_lock:
+            if self._done.is_set():
+                return True
+            self._done.set()
+            self._put(_DONE)
+            self._stop.set()
+            return True
 
     def _put(self, item: EncodedFrame | BaseException | object) -> bool:
         while not self._stop.is_set() or item is _DONE or isinstance(item, BaseException):

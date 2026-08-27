@@ -28,7 +28,7 @@
 | `services/{asr,llm,tts,render}-svc/` | 下游推理服务契约与部署说明；不要假定已有完整推理实现 |
 | `web/client/` | React 19 + TypeScript + Vite 对话客户端 |
 | `web/packages/shared/` | 前端共享协议类型、framing 与传输抽象 |
-| `shared/schemas/` | 控制 WebSocket、WebRTC 媒体帧和推理 HTTP 协议 |
+| `shared/schemas/` | 控制 WebSocket、WebRTC 媒体帧和内部推理流协议 |
 | `assets/` | 人设与素材占位；模型权重、形象视频和音色不进入 Git |
 
 ## 本地开发
