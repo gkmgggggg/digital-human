@@ -27,7 +27,9 @@ flowchart LR
         REC["有界异步记录器"]
         STATIC["/admin<br/>SPA 托管"]
         PROFILE["默认资源与人设快照解析"]
+        AVATAR_JOB["形象预处理 worker"]
     end
+    RENDER["render-svc<br/>MuseTalk 预处理与渲染"]
 
     O --> STATIC
     O -- "Cookie + CSRF" --> API
@@ -38,6 +40,8 @@ flowchart LR
     REC --> DB
     PROFILE --> DB
     API --> FS[(本地资产目录)]
+    API --> AVATAR_JOB
+    AVATAR_JOB -- "流式源素材" --> RENDER
 ```
 
 Admin API 和对话 API 同源部署。生产由 FastAPI 托管 `web/admin/dist`；开发时 Admin
@@ -76,15 +80,18 @@ SQLite 保存元数据，资产文件保存在可配置本地目录。两者都�
 不参与最终路径，避免路径穿越。
 
 ```text
-uploaded -> blocked / PROCESSOR_NOT_CONFIGURED
-uploaded -> processing -> ready
+avatar uploaded -> processing -> ready / failed
+voice or knowledge uploaded -> blocked / PROCESSOR_NOT_CONFIGURED
 processing -> failed
 ready <-> disabled
 any active state -> soft deleted -> retention cleanup
 ```
 
-当前形象预处理、音色注册和知识库索引没有可调用处理器，因此新上传资源保持
-`blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且 `ready` 的资源可设为默认值。
+形象上传后由 app 的单 worker 异步流式提交给 render-svc；render-svc 调用 LiveTalking
+MuseTalk v1.5 预处理脚本，完整生成形象目录后回写 `ready`，失败则回写稳定错误码和原因。
+音色注册和知识库索引尚未接入，仍保持 `blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且
+`ready` 的资源可设为默认值。默认绑定资源在更换绑定前不可停用或删除；形象图片和视频通过
+鉴权资产端点在 Admin 内预览。
 
 ## 新会话快照与历史记录
 

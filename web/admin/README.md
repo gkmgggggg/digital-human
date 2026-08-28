@@ -31,5 +31,6 @@ pnpm dev:admin
 生产执行 `pnpm --filter admin build` 后，FastAPI 在后端同源地址的
 `/admin`（例如 <http://localhost:18080/admin/>）提供构建结果，不需要 5274 端口。
 
-上传资源会真实保存，但在相应处理器接入前，任务会显示
-`PROCESSOR_NOT_CONFIGURED`，未处理资源不能设为会话默认值。
+上传形象会自动提交给 render-svc 执行 MuseTalk 预处理，页面轮询展示 `processing`、`ready`
+或 `failed`。音色和知识库在相应处理器接入前仍显示 `PROCESSOR_NOT_CONFIGURED`。未处理资源
+不能设为会话默认值。

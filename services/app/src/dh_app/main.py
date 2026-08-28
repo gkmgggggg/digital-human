@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
+from .admin.avatar_processor import avatar_processor
 from .admin.database import close_database, prepare_database
 from .admin.service import (
     cleanup_loop,
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     await seed_admin_data()
     await mark_abandoned_and_cleanup()
     recorder.start()
+    await avatar_processor.start()
     cleanup_task = asyncio.create_task(cleanup_loop(), name="admin-cleanup")
     log.info("dh-app 启动于 %s:%d", settings.host, settings.port)
     yield
@@ -44,12 +46,13 @@ async def lifespan(app: FastAPI):
     await ws.orchestrator.close()
     cleanup_task.cancel()
     await asyncio.gather(cleanup_task, return_exceptions=True)
+    await avatar_processor.close()
     await recorder.close()
     await close_database()
     log.info("dh-app 已停止")
 
 
-app = FastAPI(title="数字人实时对话 · app", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="数字人实时对话 · app", version="0.2.1", lifespan=lifespan)
 
 # 开发期前端跑在 Vite dev server，需跨域
 app.add_middleware(

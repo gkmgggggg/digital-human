@@ -23,6 +23,8 @@ class Settings:
     queue_size: int
     bitrate: int
     port: int
+    avatar_max_mb: int = 500
+    avatar_prepare_timeout_s: int = 3600
 
     def __post_init__(self) -> None:
         if self.sample_rate % self.fps:
@@ -43,4 +45,8 @@ class Settings:
             queue_size=_positive_int("DH_RENDER_QUEUE_SIZE", 16),
             bitrate=_positive_int("DH_RENDER_BITRATE", 2_000_000),
             port=_positive_int("DH_RENDER_PORT", 19004),
+            avatar_max_mb=_positive_int("DH_RENDER_AVATAR_MAX_MB", 500),
+            avatar_prepare_timeout_s=_positive_int(
+                "DH_RENDER_AVATAR_PREPARE_TIMEOUT_S", 3600
+            ),
         )

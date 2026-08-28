@@ -118,6 +118,27 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 
 ## Render
 
+### `POST /v1/avatars/{avatar_id}/prepare`
+
+app 在 Admin 形象上传后异步调用。请求体是原始图片或视频字节流，使用
+`Content-Type: application/octet-stream`；查询参数 `extension` 保留源文件扩展名。`avatar_id`
+只能包含字母、数字、下划线和连字符。
+
+```text
+POST /v1/avatars/av_4a11c07335ce/prepare?extension=.mp4
+```
+
+render-svc 将源文件流式写入运行时临时目录，调用 LiveTalking MuseTalk v1.5 预处理器生成
+`full_imgs/`、`mask/`、`coords.pkl`、`mask_coords.pkl` 和 `latents.pt`。只有上述产物完整存在时
+才返回成功：
+
+```json
+{"avatarId":"av_4a11c07335ce","status":"ready"}
+```
+
+请求可长时间运行，但不得阻塞已有 WebSocket 媒体协程。app 必须在后台任务中调用，并将
+失败或超时回写为资源 `failed`，不能把不完整目录标记为 `ready`。
+
 ### `WS /v1/render/stream`
 
 查询：

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import uuid
 
 from argon2 import PasswordHasher
@@ -10,11 +11,27 @@ from dh_app.main import app
 
 
 def _configured_client(monkeypatch, tmp_path):
+    async def prepared(_resource_id, _source):
+        return None
+
+    monkeypatch.setattr(
+        "dh_app.admin.avatar_processor.submit_avatar_to_renderer", prepared
+    )
     monkeypatch.setattr(settings, "admin_username", "operator")
     monkeypatch.setattr(settings, "admin_password_hash", PasswordHasher().hash("safe-password"))
     monkeypatch.setattr(settings, "admin_session_secret", "test-session-secret")
     monkeypatch.setattr(settings, "admin_asset_dir", str(tmp_path / "assets"))
     return TestClient(app)
+
+
+def _wait_for_avatar_status(client: TestClient, avatar_id: str, status: str) -> dict:
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        items = client.get(f"/api/admin/avatars?search={avatar_id}").json()["items"]
+        if items and items[0]["processingStatus"] == status:
+            return items[0]
+        time.sleep(0.01)
+    raise AssertionError(f"avatar {avatar_id} did not reach {status}")
 
 
 def _login(client: TestClient) -> str:
@@ -99,6 +116,93 @@ def test_avatar_upload_rejects_mismatched_mime(monkeypatch, tmp_path):
         )
         assert response.status_code == 415
         assert response.json()["code"] == "INVALID_MIME_TYPE"
+
+
+def test_avatar_lifecycle_and_authenticated_preview(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        created = client.post(
+            "/api/admin/avatars",
+            headers={"X-CSRF-Token": csrf},
+            data={"name": "展厅讲解员", "description": "正面半身待机素材"},
+            files={"file": ("guide.mp4", b"avatar-video", "video/mp4")},
+        )
+        assert created.status_code == 200
+        avatar = created.json()
+        assert avatar["enabled"] is True
+        assert avatar["processingStatus"] == "processing"
+        assert avatar["previewUrl"].endswith(f"/{avatar['id']}/content")
+
+        ready = _wait_for_avatar_status(client, avatar["id"], "ready")
+        assert ready["processingCode"] is None
+
+        searched = client.get(f"/api/admin/avatars?search={avatar['id']}")
+        assert [item["id"] for item in searched.json()["items"]] == [avatar["id"]]
+
+        preview = client.get(avatar["previewUrl"])
+        assert preview.status_code == 200
+        assert preview.headers["content-type"].startswith("video/mp4")
+        assert preview.content == b"avatar-video"
+
+        disabled = client.patch(
+            f"/api/admin/avatars/{avatar['id']}",
+            headers={"X-CSRF-Token": csrf},
+            json={"enabled": False},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] is False
+
+        enabled = client.patch(
+            f"/api/admin/avatars/{avatar['id']}",
+            headers={"X-CSRF-Token": csrf},
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200
+        assert enabled.json()["enabled"] is True
+
+        deleted = client.delete(
+            f"/api/admin/avatars/{avatar['id']}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert deleted.status_code == 200
+        assert deleted.json() == {"ok": True}
+        assert client.get(avatar["previewUrl"]).status_code == 404
+        assert all(
+            item["id"] != avatar["id"]
+            for item in client.get("/api/admin/avatars").json()["items"]
+        )
+
+
+def test_default_avatar_cannot_be_disabled(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        response = client.patch(
+            "/api/admin/avatars/default",
+            headers={"X-CSRF-Token": csrf},
+            json={"enabled": False},
+        )
+        assert response.status_code == 409
+        assert response.json()["message"] == "默认资源不能停用，请先更换默认绑定"
+
+
+def test_avatar_preprocessing_failure_is_reported(monkeypatch, tmp_path):
+    async def failed(_resource_id, _source):
+        raise RuntimeError("no face detected")
+
+    with _configured_client(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr(
+            "dh_app.admin.avatar_processor.submit_avatar_to_renderer", failed
+        )
+        csrf = _login(client)
+        created = client.post(
+            "/api/admin/avatars",
+            headers={"X-CSRF-Token": csrf},
+            data={"name": "无效形象"},
+            files={"file": ("invalid.mp4", b"video", "video/mp4")},
+        ).json()
+
+        failed_avatar = _wait_for_avatar_status(client, created["id"], "failed")
+        assert failed_avatar["processingCode"] == "AVATAR_PREPROCESSING_FAILED"
 
 
 def test_persona_publish_changes_new_session_profile(monkeypatch, tmp_path):

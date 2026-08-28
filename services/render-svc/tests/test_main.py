@@ -79,9 +79,9 @@ class FakeBackend:
         return self.session
 
 
-def settings() -> Settings:
+def settings(runtime_root: str = "/unused") -> Settings:
     return Settings(
-        runtime_root="/unused",
+        runtime_root=runtime_root,
         default_avatar_id="default",
         sample_rate=24000,
         render_sample_rate=16000,
@@ -176,6 +176,35 @@ def test_rejects_wrong_sample_rate() -> None:
     ):
         pass
     assert exc.value.code == 1008
+
+
+def test_avatar_source_is_streamed_to_preprocessor(tmp_path) -> None:
+    received: dict[str, object] = {}
+
+    async def prepare(config: Settings, avatar_id: str, source) -> None:
+        received["runtime"] = config.runtime_root
+        received["avatar_id"] = avatar_id
+        received["payload"] = source.read_bytes()
+
+    app = create_app(
+        settings(str(tmp_path)),
+        backend_factory=FakeBackend,
+        avatar_preparer=prepare,
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/avatars/av_new/prepare?extension=.mp4",
+            content=b"avatar-video",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"avatarId": "av_new", "status": "ready"}
+    assert received == {
+        "runtime": str(tmp_path),
+        "avatar_id": "av_new",
+        "payload": b"avatar-video",
+    }
 
 
 def test_settings_require_audio_video_frame_alignment() -> None:

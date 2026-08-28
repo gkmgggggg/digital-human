@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from types import SimpleNamespace
 
 import numpy as np
 
-from dh_render.backend import NativeMuseTalkSession, RenderedMedia
+from dh_render.avatar_processing import REQUIRED_AVATAR_PATHS
+from dh_render.backend import MuseTalkBackend, NativeMuseTalkSession, RenderedMedia
 from dh_render.config import Settings
 
 
@@ -111,3 +112,43 @@ def test_idle_interrupt_still_creates_decoder_recovery_boundary() -> None:
     assert session._media_epoch == 1
     assert session._force_keyframe.is_set()
     assert session._out.empty()
+
+
+def test_backend_discovers_and_lazy_loads_prepared_avatar(tmp_path, monkeypatch) -> None:
+    avatars_root = tmp_path / "data" / "avatars"
+    for avatar_id in ("default_avatar", "av_new"):
+        avatar_path = avatars_root / avatar_id
+        avatar_path.mkdir(parents=True)
+        for name in REQUIRED_AVATAR_PATHS:
+            path = avatar_path / name
+            path.mkdir() if "." not in name else path.touch()
+
+    loaded: list[str] = []
+    backend = MuseTalkBackend.__new__(MuseTalkBackend)
+    backend.settings = Settings(
+        runtime_root=str(tmp_path),
+        default_avatar_id="default_avatar",
+        sample_rate=24000,
+        render_sample_rate=16000,
+        fps=25,
+        batch_size=8,
+        max_concurrency=1,
+        queue_size=4,
+        bitrate=2_000_000,
+        port=19004,
+    )
+    backend.modules = SimpleNamespace(
+        load_avatar=lambda avatar_id: loaded.append(avatar_id) or avatar_id
+    )
+    backend.model = object()
+    backend.avatar = "default-data"
+    backend._avatars = OrderedDict([("default_avatar", "default-data")])
+    backend._avatar_lock = threading.Lock()
+    monkeypatch.setattr(
+        "dh_render.backend.NativeMuseTalkSession",
+        lambda _settings, _modules, _model, avatar, session_id: (avatar, session_id),
+    )
+
+    assert backend.avatar_ids == ["default", "av_new", "default_avatar"]
+    assert backend.create_session("av_new", "s_new") == ("av_new", "s_new")
+    assert loaded == ["av_new"]

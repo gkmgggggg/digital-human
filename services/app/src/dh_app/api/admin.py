@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..admin.auth import (
@@ -31,6 +31,7 @@ from ..admin.auth import (
     require_csrf,
     verify_password,
 )
+from ..admin.avatar_processor import avatar_processor
 from ..admin.database import get_db
 from ..admin.models import (
     AuditLog,
@@ -312,7 +313,7 @@ async def list_resources(
 ):
     where = [Resource.kind == kind, Resource.deleted_at.is_(None)]
     if search:
-        where.append(Resource.name.contains(search))
+        where.append(or_(Resource.name.contains(search), Resource.id.contains(search)))
     total = await db.scalar(select(func.count()).select_from(Resource).where(*where))
     rows = (
         await db.scalars(
@@ -347,21 +348,36 @@ async def upload_resource(
         raise HTTPException(status_code=422, detail="必须确认音色授权")
     resource_id = f"{'av' if kind == 'avatar' else 'vo'}_{uuid.uuid4().hex[:12]}"
     stored = await _store_upload(file, resource_id, kind)
+    is_avatar = kind == "avatar"
     row = Resource(
         id=resource_id,
         kind=kind,
         name=name,
         description=description,
-        processing_status="blocked",
-        processing_code="PROCESSOR_NOT_CONFIGURED",
+        processing_status="processing" if is_avatar else "blocked",
+        processing_code=None if is_avatar else "PROCESSOR_NOT_CONFIGURED",
         reference_text=reference_text or None,
         authorized=authorized,
         **stored,
     )
     db.add(row)
+    if is_avatar:
+        await db.flush()
+        db.add(
+            ProcessingJob(
+                id=f"job_{uuid.uuid4().hex[:12]}",
+                resource_id=resource_id,
+                kind="avatar",
+                status="pending",
+                message="形象已上传，等待 MuseTalk 预处理。",
+            )
+        )
     await _audit(db, principal, request, "resource.create", kind, resource_id)
     await db.commit()
-    await create_blocked_job(resource_id, kind)
+    if is_avatar:
+        await avatar_processor.enqueue(resource_id)
+    else:
+        await create_blocked_job(resource_id, kind)
     return _resource(row)
 
 
@@ -375,6 +391,12 @@ async def patch_resource(
     db: AsyncSession = Depends(get_db),
 ):
     row = await _get_resource(db, resource_id, kind)
+    if body.enabled is False:
+        bound = await db.scalar(
+            select(DefaultBinding).where(DefaultBinding.resource_id == resource_id)
+        )
+        if bound:
+            raise HTTPException(status_code=409, detail="默认资源不能停用，请先更换默认绑定")
     for field, value in body.model_dump(exclude_none=True).items():
         setattr(row, field, value)
     row.updated_at = utcnow()

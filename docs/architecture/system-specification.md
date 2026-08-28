@@ -357,7 +357,7 @@ ASR/TTS/render 协议服务，以及浏览器采集、播放、解码和同步�
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
 - render-svc 的自包含 GPU 容器，以及目标环境下的并发和长会话稳定性基线；
-- 形象预处理、音色注册和 RAG 索引处理器；Admin 当前将这些任务显式标记为阻塞；
+- 音色注册和 RAG 索引处理器；形象预处理已接入，仍待真实素材与 GPU 峰值验收；
 - 完整 OpenTelemetry 指标与生产告警链路；
 - WebRTC TURN fallback、ICE restart 与弱网/跨 NAT 实机验收；
 - ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；

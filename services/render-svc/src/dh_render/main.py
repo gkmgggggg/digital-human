@@ -4,19 +4,27 @@ import asyncio
 import json
 import logging
 import queue
-from collections.abc import Callable
+import re
+import shutil
+import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
+from .avatar_processing import prepare_avatar
 from .backend import MuseTalkBackend, RendererBackend, RenderSession
 from .config import Settings
 from .framing import FrameType, encode_record
 
 log = logging.getLogger(__name__)
 BackendFactory = Callable[[Settings], RendererBackend]
+AvatarPreparer = Callable[[Settings, str, Path], Awaitable[None]]
+AVATAR_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+AVATAR_EXTENSIONS = {".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg"}
 
 
 class AbortRequest(BaseModel):
@@ -66,6 +74,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     backend_factory: BackendFactory = MuseTalkBackend,
+    avatar_preparer: AvatarPreparer = prepare_avatar,
 ) -> FastAPI:
     config = settings or Settings.from_env()
     registry = StreamRegistry()
@@ -75,7 +84,7 @@ def create_app(
         app.state.backend = await asyncio.to_thread(backend_factory, config)
         yield
 
-    app = FastAPI(title="Digital Human Render Service", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Digital Human Render Service", version="0.2.1", lifespan=lifespan)
     app.state.settings = config
     app.state.registry = registry
     app.state.capacity = asyncio.Semaphore(config.max_concurrency)
@@ -132,6 +141,50 @@ def create_app(
                 payload.session_id, payload.utterance_id
             )
         }
+
+    @app.post("/v1/avatars/{avatar_id}/prepare")
+    async def prepare_avatar_asset(
+        avatar_id: str,
+        request: Request,
+        extension: str = Query(),
+    ) -> dict[str, str]:
+        if not AVATAR_ID_PATTERN.fullmatch(avatar_id):
+            raise HTTPException(status_code=422, detail="invalid avatar_id")
+        suffix = extension.lower()
+        if not suffix.startswith("."):
+            suffix = f".{suffix}"
+        if suffix not in AVATAR_EXTENSIONS:
+            raise HTTPException(status_code=422, detail="unsupported avatar source type")
+
+        temp_root = Path(config.runtime_root).resolve() / "data" / "tmp"
+        temp_dir = temp_root / f"avatar-{uuid.uuid4().hex}"
+        temp_dir.mkdir(parents=True, exist_ok=False)
+        source_file = temp_dir / f"source{suffix}"
+        size = 0
+        limit = config.avatar_max_mb * 1024 * 1024
+        try:
+            destination = await asyncio.to_thread(source_file.open, "wb")
+            try:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"avatar source exceeds {config.avatar_max_mb} MB",
+                        )
+                    await asyncio.to_thread(destination.write, chunk)
+            finally:
+                await asyncio.to_thread(destination.close)
+            if size == 0:
+                raise HTTPException(status_code=422, detail="avatar source is empty")
+            source = temp_dir if suffix in {".png", ".jpg", ".jpeg"} else source_file
+            try:
+                await avatar_preparer(config, avatar_id, source)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)[-2000:]) from exc
+        finally:
+            await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+        return {"avatarId": avatar_id, "status": "ready"}
 
     return app
 

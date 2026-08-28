@@ -23,7 +23,7 @@
 | `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
 | `api/admin.py` | `/api/admin/*` 管理 API、鉴权、资源与会话查询 |
-| `admin/` | SQLite 元数据、异步会话记录、审计、默认资源与人设快照 |
+| `admin/` | SQLite 元数据、异步会话记录、形象预处理任务、审计、默认资源与人设快照 |
 
 ## 待实现
 

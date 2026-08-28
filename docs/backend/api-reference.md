@@ -103,8 +103,20 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 
 列表响应使用 `page`、`pageSize`、`total`、`items`，`pageSize` 最大为 100。形象、音色和
 文档上传使用 multipart；源文件预览由鉴权端点 `/assets/{resource_id}/content` 提供。
-上传资源在处理器接入前保持 `blocked/PROCESSOR_NOT_CONFIGURED`，不能设为新会话默认值。
+形象上传后进入 `processing`，app 后台任务调用 render-svc 完成 MuseTalk 预处理；成功后自动
+变为 `ready`，失败时为 `failed/AVATAR_PREPROCESSING_FAILED`。音色和知识库资源在对应处理器
+接入前仍保持 `blocked/PROCESSOR_NOT_CONFIGURED`。非 `ready` 资源不能设为新会话默认值。
 会话文本只从升级后开始记录，默认保留 30 天；原始音视频永不落库。
+
+形象资源管理使用以下端点：
+
+| 方法 | 路径 | 行为 |
+|---|---|---|
+| `GET` | `/avatars` | 分页查询未删除形象，可用 `search` 按名称或 ID 筛选 |
+| `POST` | `/avatars` | multipart 上传素材并创建形象；字段为 `name`、`description`、`file` |
+| `PATCH` | `/avatars/{resource_id}` | 修改 `name`、`description` 或 `enabled`；默认形象不可停用 |
+| `DELETE` | `/avatars/{resource_id}` | 软删除非内置、非默认形象，并立即从列表及预览端点隐藏 |
+| `GET` | `/assets/{resource_id}/content` | 以原 MIME 类型鉴权返回图片或视频，用于后台内预览 |
 
 ## 4. 控制 WebSocket
 

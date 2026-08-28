@@ -7,7 +7,7 @@ import queue
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import Protocol
 
 import numpy as np
 
+from .avatar_processing import is_prepared_avatar
 from .config import Settings
 from .framing import EncodedFrame
 
@@ -98,21 +99,39 @@ class MuseTalkBackend:
         self.model = self.modules.load_model()
         self.avatar = self.modules.load_avatar(settings.default_avatar_id)
         self.modules.warm_up(settings.batch_size, self.model)
-        self._avatar_ids = [settings.default_avatar_id, "default"]
+        self._avatars: OrderedDict[str, object] = OrderedDict(
+            [(settings.default_avatar_id, self.avatar)]
+        )
+        self._avatar_lock = threading.Lock()
         log.info("MuseTalk ready with avatar %s", settings.default_avatar_id)
 
     @property
     def avatar_ids(self) -> list[str]:
-        return self._avatar_ids
+        avatars_root = Path(self.settings.runtime_root).resolve() / "data" / "avatars"
+        discovered = sorted(
+            path.name for path in avatars_root.iterdir() if is_prepared_avatar(path)
+        )
+        if self.settings.default_avatar_id not in discovered:
+            discovered.insert(0, self.settings.default_avatar_id)
+        return ["default", *discovered]
 
     def create_session(self, avatar_id: str, session_id: str) -> NativeMuseTalkSession:
-        if avatar_id not in self._avatar_ids:
+        resolved_id = (
+            self.settings.default_avatar_id if avatar_id == "default" else avatar_id
+        )
+        if resolved_id not in self.avatar_ids:
             raise KeyError(avatar_id)
+        with self._avatar_lock:
+            avatar = self._avatars.get(resolved_id)
+            if avatar is None:
+                avatar = self.modules.load_avatar(resolved_id)
+                self._avatars[resolved_id] = avatar
+                log.info("loaded MuseTalk avatar %s", resolved_id)
         return NativeMuseTalkSession(
             self.settings,
             self.modules,
             self.model,
-            self.avatar,
+            avatar,
             session_id,
         )
 
