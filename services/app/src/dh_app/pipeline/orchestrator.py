@@ -1,8 +1,11 @@
 """Session-level coordination for the fully streaming conversation pipeline."""
+
 from __future__ import annotations
 
 import asyncio
+import uuid
 
+from ..admin.service import recorder
 from ..clients import ASRClient, AudioChunk, LLMClient, RenderClient, TTSClient
 from ..config import Settings, settings
 from ..models.messages import SpeakStop
@@ -90,15 +93,49 @@ class PipelineOrchestrator:
         if session.fsm.state in {State.THINKING, State.SPEAKING}:
             await self.interrupt(session, reason="new-input")
 
-        session.append_history("user", text)
+        utterance_id = f"u_{uuid.uuid4().hex[:12]}"
+        session.append_history("user", text, utterance_id=utterance_id)
+        recorder.emit(
+            "event",
+            session_id=session.id,
+            utterance_id=utterance_id,
+            event="input_final",
+            value=None,
+        )
         await set_session_state(session, State.THINKING, reason="input.final")
         runtime.reply_task = session.spawn(
             self.reply_pipeline.run(
                 session,
                 runtime,
+                utterance_id=utterance_id,
                 on_interrupt=self._interrupt_for_pipeline,
             ),
             name="reply",
+        )
+
+    async def welcome(self, session: Session, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
+        runtime = self._get_runtime(session)
+        utterance_id = f"u_{uuid.uuid4().hex[:12]}"
+        recorder.emit(
+            "event",
+            session_id=session.id,
+            utterance_id=utterance_id,
+            event="input_final",
+            value="welcome",
+        )
+        await set_session_state(session, State.THINKING, reason="welcome")
+        runtime.reply_task = session.spawn(
+            self.reply_pipeline.run_precomposed(
+                session,
+                runtime,
+                text,
+                utterance_id=utterance_id,
+                on_interrupt=self._interrupt_for_pipeline,
+            ),
+            name="welcome",
         )
 
     async def interrupt(self, session: Session, *, reason: str) -> None:
@@ -124,8 +161,20 @@ class PipelineOrchestrator:
             runtime.reply_task.cancel()
 
         if victim and runtime.history_committed_generation != victim.generation:
-            session.append_history("assistant", victim.history_text())
+            session.append_history(
+                "assistant",
+                victim.history_text(),
+                utterance_id=victim.id,
+                interrupted=True,
+            )
             runtime.history_committed_generation = victim.generation
+            recorder.emit(
+                "event",
+                session_id=session.id,
+                utterance_id=victim.id,
+                event="interrupted",
+                value=reason,
+            )
         if victim and was_speaking:
             await session.send(SpeakStop(utteranceId=victim.id, reason="interrupted"))
 
@@ -158,8 +207,15 @@ class PipelineOrchestrator:
         if current is None or current.id != utterance_id or current.generation != generation:
             return
         if runtime.history_committed_generation != generation:
-            session.append_history("assistant", current.full_text)
+            session.append_history("assistant", current.full_text, utterance_id=current.id)
             runtime.history_committed_generation = generation
+        recorder.emit(
+            "event",
+            session_id=session.id,
+            utterance_id=utterance_id,
+            event="playback_finished",
+            value=None,
+        )
         runtime.clear_playback_wait()
         session.interrupt.complete(generation)
         if session.fsm.state is State.SPEAKING:

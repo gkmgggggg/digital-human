@@ -45,6 +45,8 @@ recordings/
 logs/
 *.log
 tmp/
+data/
+services/app/data/
 .DS_Store
 .idea/
 .vscode/

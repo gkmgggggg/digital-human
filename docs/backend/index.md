@@ -1,11 +1,13 @@
 # 后端架构
 
 > 实现位置：`services/app/`  
-> 技术栈：Python 3.11、FastAPI、asyncio
+> 技术栈：Python 3.11、FastAPI、asyncio、SQLAlchemy async、SQLite、Alembic
 
 ## 职责边界
 
-`app` 是当前实际后端，合并承载控制 WebSocket、WebRTC 信令/媒体、会话状态、流水线编排和媒体转发。
+`app` 是当前实际后端，合并承载控制 WebSocket、WebRTC 信令/媒体、会话状态、流水线编排、
+媒体转发以及 Admin 控制面。Admin 共享 app 进程和部署边界，但不进入实时媒体队列；
+其 SQLite、资产文件和查询负载属于控制面。
 `asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`tts-svc` 已实现 CosyVoice 2
 协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`render-svc` 已实现持续
 MuseTalk/NVENC 流服务，当前复用服务器既有运行时并待自包含 GPU 容器及正式性能验收；
@@ -20,12 +22,17 @@ MuseTalk/NVENC 流服务，当前复用服务器既有运行时并待自包含 G
 - HTTP 网络 chunk 不是业务帧边界，流式解析必须支持拆包与粘包。
 - 超时、异常和取消三条路径都必须释放响应、连接和后台任务。
 - 可调参数进入 `config.py` 的 `Settings`，使用 `DH_` 环境变量并同步 `.env.example`。
+- 实时链路只能通过有界、非阻塞记录队列写入 Admin 存储；数据库慢或管理查询不得反压媒体链路。
+- Admin 默认绑定只允许已启用且 `ready` 的资源；未接入处理器的上传保持 `blocked`。
 
 ## 主要模块
 
 | 模块 | 职责 |
 |---|---|
 | `api/ws.py` | 控制 WebSocket 与 WebRTC SDP 信令入口 |
+| `api/admin.py` | Admin 鉴权、资源、人设、会话、任务与审计 API |
+| `admin/` | SQLAlchemy 模型、SQLite 连接、管理员会话、默认解析与异步记录器 |
+| `migrations/` | Alembic 结构迁移；部署前显式执行 |
 | `session.py` | 会话数据与生命周期 |
 | `pipeline/orchestrator.py` | 会话入口、打断、播放确认和组件生命周期协调 |
 | `pipeline/runtime.py` | 会话任务、播放确认和持续 Render 流的运行时状态 |
@@ -43,6 +50,7 @@ MuseTalk/NVENC 流服务，当前复用服务器既有运行时并待自包含 G
 - [`shared/schemas/`](../../shared/schemas/)：跨端和跨服务的权威协议。
 
 完整设计见[系统架构规格](../architecture/system-specification.md)，运行方式见 [`services/app/README.md`](../../services/app/README.md)。
+Admin 的数据流、安全和故障边界见 [Admin 控制面架构](../architecture/admin-control-plane.md)。
 
 ## 变更检查
 

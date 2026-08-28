@@ -22,6 +22,8 @@
 | `pipeline/runtime.py` / `state.py` | 会话运行时状态与状态消息推送 |
 | `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
+| `api/admin.py` | `/api/admin/*` 管理 API、鉴权、资源与会话查询 |
+| `admin/` | SQLite 元数据、异步会话记录、审计、默认资源与人设快照 |
 
 ## 待实现
 
@@ -36,6 +38,22 @@ uv sync --extra dev
 uv run pytest
 uv run uvicorn dh_app.main:app --reload --port 18080
 ```
+
+## 管理后台
+
+管理后台构建后由 app 同源托管在 `/admin`。首次使用前执行迁移并生成管理员密码哈希：
+
+```bash
+uv run alembic upgrade head
+uv run python -c "from argon2 import PasswordHasher; print(PasswordHasher().hash(input('Password: ')))"
+```
+
+把输出写入 `DH_ADMIN_PASSWORD_HASH`，同时设置 `DH_ADMIN_USERNAME` 和随机的
+`DH_ADMIN_SESSION_SECRET`。缺少任一项时，对话链路仍可运行，但后台登录返回 503。
+开发环境另行执行 `cd web && pnpm dev:admin`，然后访问
+<http://localhost:5274/admin/>。`5273` 是对话客户端端口。生产先执行
+`pnpm --filter admin build`，再通过 app 同源地址的 `/admin/` 访问。
+SQLite 与上传资产默认写入 `services/app/data/`，生产应改为仓库外持久化路径。
 
 同网段开发可使用 host ICE candidate。跨 NAT 或受限网络通过
 `DH_WEBRTC_ICE_SERVERS` 配置 STUN/TURN JSON；生产 TURN 应使用短期凭据。

@@ -1,0 +1,110 @@
+# Admin 控制面架构
+
+> 状态：当前实现  
+> 最后复核：2026-08-28  
+> 关联决策：[ADR-0005](decisions/0005-admin-control-plane-in-app.md)
+
+## 目标与边界
+
+Admin 是数字人系统的控制面，负责资源、默认绑定、人设版本、会话查询、处理任务和审计。
+它与实时对话数据面共享 `services/app` 进程，但必须保持以下隔离：
+
+- Admin HTTP 查询、SQLite 写入和文件 I/O 不进入 PCM/H.264 媒体队列。
+- 实时链路不等待管理库写入；记录使用有界异步队列，超载时丢弃可观测记录并告警，
+  不阻塞会话。
+- Admin 不承载麦克风、TTS PCM 或渲染帧，也不与对话客户端共享 React 状态。
+
+## 组件与数据流
+
+```mermaid
+flowchart LR
+    O["Admin 浏览器<br/>React + TanStack Query"]
+    C["对话浏览器<br/>控制 WS + WebRTC"]
+
+    subgraph APP["services/app · FastAPI"]
+        API["/api/admin<br/>鉴权与管理 API"]
+        RT["会话状态与流式编排"]
+        REC["有界异步记录器"]
+        STATIC["/admin<br/>SPA 托管"]
+        PROFILE["默认资源与人设快照解析"]
+    end
+
+    O --> STATIC
+    O -- "Cookie + CSRF" --> API
+    C <--> RT
+    RT -- "put_nowait 事件" --> REC
+    PROFILE --> RT
+    API --> DB[(SQLite 元数据)]
+    REC --> DB
+    PROFILE --> DB
+    API --> FS[(本地资产目录)]
+```
+
+Admin API 和对话 API 同源部署。生产由 FastAPI 托管 `web/admin/dist`；开发时 Admin
+使用独立 Vite 端口 `5274`，将 `/api` 代理到 app。
+
+## 持久化模型
+
+SQLite 保存元数据，资产文件保存在可配置本地目录。两者都必须位于仓库外持久化路径，
+并作为同一备份单元。
+
+| 数据类别 | 主要内容 | 生命周期 |
+|---|---|---|
+| 管理员会话 | token 摘要、CSRF token、到期时间 | 默认 8 小时，到期清理 |
+| 资源与默认绑定 | 形象、音色、知识库、文档、处理状态 | 软删除后按保留期清理 |
+| 人设版本 | system prompt、欢迎语、发布状态 | 版本化保留 |
+| 会话历史 | 资源/人设版本快照、文本轮次、错误、阶段时间点 | 默认 30 天 |
+| 处理任务 | 资源、状态、错误码和原因 | 跟随资源 |
+| 审计日志 | 操作者、动作、对象、结果、request ID | 默认 180 天 |
+
+表结构由 Alembic 迁移管理。部署流程必须先执行 `alembic upgrade head`，再启动 app。
+
+## 鉴权与请求安全
+
+1. 管理员用户名、Argon2 密码哈希和会话密钥由 `DH_` 环境变量注入。
+2. 缺少任一配置时 Admin 登录返回 `ADMIN_NOT_CONFIGURED`，对话链路继续运行。
+3. 登录成功后服务端保存随机会话，浏览器只持有 `HttpOnly` + `SameSite=Strict` Cookie。
+4. 写请求同时校验 Cookie 和 CSRF token；登录失败按用户名和来源地址限流。
+5. 预览和下载经鉴权 API 输出，禁止直接暴露资产目录。
+
+生产必须使用 HTTPS 并开启 Secure Cookie。系统不提供默认管理员密码，当前也不实现
+多角色 RBAC。
+
+## 资源与任务状态
+
+上传资源使用服务端 UUID 命名，流式写入并校验扩展名、MIME、大小和 SHA-256。原始文件名
+不参与最终路径，避免路径穿越。
+
+```text
+uploaded -> blocked / PROCESSOR_NOT_CONFIGURED
+uploaded -> processing -> ready
+processing -> failed
+ready <-> disabled
+any active state -> soft deleted -> retention cleanup
+```
+
+当前形象预处理、音色注册和知识库索引没有可调用处理器，因此新上传资源保持
+`blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且 `ready` 的资源可设为默认值。
+
+## 新会话快照与历史记录
+
+`session.start` 省略资源 ID 时，app 从默认绑定中解析形象、音色和知识库，并复制
+当前已发布人设的 prompt 和欢迎语到会话对象。后续修改默认值或发布新人设不影响运行中会话。
+
+实时链路通过 `put_nowait` 发送以下记录：会话状态、最终用户文本、完整或被打断的助手文本、
+错误、结束原因和阶段时间点。不保存 ASR partial、LLM token 流、PCM、H.264 或原始麦克风数据。
+
+阶段时间点来自 app 时钟域，只用于分析 app 内部阶段耗时；不代表浏览器端到端延迟或唇音同步精度。
+
+## 故障与降级边界
+
+- SQLite 或记录器故障：记录可缺失并告警，已建立的实时会话不应因记录失败中断。
+- 某个下游健康探测失败：总览仍返回其他服务状态；探测并行、短超时并短期缓存。
+- Admin 未配置或静态构建缺失：对话 API 和媒体链路仍可独立运行。
+- app 重启：启动时将未正常结束的历史会话标记为 `abandoned`，然后执行保留期清理。
+
+## 部署与扩展限制
+
+当前架构面向单管理员、单 app 节点。SQLite 数据库和本地资产目录不支持多节点自动共享；
+如需水平扩展，必须在新 ADR 中定义共享数据库、对象存储、分布式会话和任务队列，不能直接
+将多个 app 指向各自本地数据。

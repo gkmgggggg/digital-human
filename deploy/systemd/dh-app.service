@@ -7,6 +7,7 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/projects/digital-human/services/app
 EnvironmentFile=%h/.config/digital-human/app.env
+ExecStartPre=%h/projects/digital-human/services/app/.venv/bin/alembic upgrade head
 ExecStart=%h/projects/digital-human/services/app/.venv/bin/uvicorn dh_app.main:app --host 0.0.0.0 --port 18080
 Restart=always
 RestartSec=2

@@ -35,6 +35,7 @@ export type ServerMessage =
   | { type: 'asr.partial'; text: string }
   | { type: 'asr.final'; text: string }
   | { type: 'llm.delta'; text: string }
+  | { type: 'assistant.text'; text: string; source: 'welcome' }
   | { type: 'state'; value: SessionState }
   | { type: 'media.start'; mediaGeneration: number }
   | { type: 'speak.start'; utteranceId: string; mediaGeneration: number }

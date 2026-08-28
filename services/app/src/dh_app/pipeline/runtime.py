@@ -1,4 +1,5 @@
 """Session-scoped runtime state owned by the app orchestration layer."""
+
 from __future__ import annotations
 
 import asyncio
@@ -31,6 +32,7 @@ class SessionRuntime:
     history_committed_generation: int = -1
     awaiting_playback_generation: int = -1
     awaiting_playback_utterance_id: str | None = None
+    telemetry_events: set[tuple[str, str]] = field(default_factory=set)
     render: RenderRuntime = field(default_factory=RenderRuntime)
 
     def clear_playback_wait(self) -> None:

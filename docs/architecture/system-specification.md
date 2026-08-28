@@ -4,7 +4,7 @@
 > 最后复核：2026-08-28
 > 协议权威来源：`shared/schemas/`
 
-> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信**
+> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信** ｜ **app 内置 Admin 控制面**
 >
 > 传输决策与边界见 [ADR-0002](decisions/0002-webrtc-datachannel-media.md)。
 
@@ -13,11 +13,13 @@
 | 层 | 选型 | 版本 |
 |---|---|---|
 | 前端框架 | React + TypeScript + Vite | React 19 / TS 5.x / Vite 6 |
-| UI | shadcn/ui（Radix UI + Tailwind CSS v4） | — |
-| 状态管理 | Zustand | 5.x |
+| UI | Tailwind CSS v4 + 项目内语义组件 | 4.x |
+| 状态管理 | Zustand（对话端）+ TanStack Query（Admin） | 5.x |
 | 路由 | React Router | 7.x |
-| 包管理 | pnpm workspace（monorepo） | 9.x |
+| 包管理 | pnpm workspace（monorepo） | 10.x |
 | 后端框架 | FastAPI + uvicorn | Python 3.11 |
+| 控制面持久化 | SQLAlchemy async + SQLite + Alembic | SQLAlchemy 2.x |
+| Admin 鉴权 | Argon2 + 服务端 Cookie 会话 + CSRF | — |
 | 媒体传输 | aiortc WebRTC + audio/video SCTP DataChannel | aiortc 1.x |
 | 前端解码 | **WebCodecs** `VideoDecoder` + Web Audio API | Chrome/Edge 94+ |
 | 前端采集 | `getUserMedia` + **AudioWorklet** | — |
@@ -32,12 +34,14 @@
 flowchart LR
     B["浏览器<br/>React + WebCodecs"] <== "WebRTC DataChannel<br/>PCM上行 / H264+PCM下行" ==> A
     B <-- "WS 文本<br/>控制/字幕/状态" --> A
+    O["Admin 浏览器<br/>React + TanStack Query"] -- "HTTPS<br/>/admin + /api/admin" --> A
 
     subgraph A["app · FastAPI ★唯一有状态"]
         A1[控制 WS + WebRTC + 会话状态机]
         A2[流水线编排 + 打断]
-        A3[RAG 检索]
+        A3[RAG 接入（待实现）]
         A4[媒体分帧 + 时钟对齐]
+        A5[Admin API + 有界异步记录]
     end
 
     A -- "WebSocket binary<br/>PCM上行" --> ASR[asr-svc]
@@ -49,11 +53,13 @@ flowchart LR
     A -- "WebSocket binary<br/>PCM" --> R[render-svc]
     R -- "WebSocket binary<br/>H.264 NAL" --> A
     A <--> Q[(Qdrant)]
+    A5 --> DB[(SQLite)]
+    A5 --> FS[(本地资产目录)]
 ```
 
 | 服务 | 内容 | 容器 | CUDA | GPU |
 |---|---|---|---|---|
-| **app** | gateway + orchestrator + rag + 媒体转发 | 自建（CPU 镜像） | — | 仅 embedding/rerank 可能需要 GPU |
+| **app** | gateway + orchestrator + 媒体转发 + Admin；RAG 待接入 | 自建（CPU 镜像） | — | 仅未来 embedding/rerank 可能需要 GPU |
 | **asr-svc** | 协议网关 + FunASR 2-pass Runtime + FSMN VAD | 自建镜像（官方依赖） | — | CPU |
 | **tts-svc** | CosyVoice 2 | 自建 | 12.1 | gpu0 |
 | **render-svc** | MuseTalk + NVENC 编码 | 自建 | **12.1** | gpu0 |
@@ -126,13 +132,17 @@ render-svc 进程内：
 
 ```
 services/app/
+├── alembic.ini                    # Alembic 配置
+├── migrations/                   # Admin 数据库迁移
 ├── pyproject.toml                  # uv 管理
 ├── src/dh_app/
 │   ├── main.py                     # FastAPI 入口
 │   ├── config.py                   # Pydantic Settings
 │   ├── session.py                  # 会话数据与注册表
+│   ├── admin/                      # 模型、鉴权、默认解析、异步记录
 │   ├── api/
-│   │   └── ws.py                   # 控制 WebSocket + WebRTC SDP 信令
+│   │   ├── ws.py                   # 控制 WebSocket + WebRTC SDP 信令
+│   │   └── admin.py                # Admin HTTP API 与资产输出
 │   ├── media/
 │   │   ├── transport.py            # Transport 抽象接口
 │   │   ├── rtc_transport.py        # WebRTC 双 DataChannel 实现
@@ -155,7 +165,8 @@ services/app/
 └── tests/                          # 后端自动化测试
 ```
 
-RAG、管理接口和 telemetry 仍是目标能力；WebRTC 已实现，待真实网络与 TURN 验收。
+Admin 管理接口与同源 SPA 已实现；RAG 处理器与完整 OpenTelemetry 仍是目标能力。
+WebRTC 已实现，待真实网络与 TURN 验收。
 
 **三个核心模块**（决定项目成败）：
 
@@ -164,6 +175,17 @@ RAG、管理接口和 telemetry 仍是目标能力；WebRTC 已实现，待真�
 | `orchestrator.py` 与流水线组件 | 协调会话入口并串联全链路 | 任何环节不等待上游"完整输出" |
 | `segmenter.py` | LLM 流式输出切句 | 首句 ≥6 字即切；句末标点切；≥30 字强制切 |
 | `interrupt.py` | 打断 | 独立通道，绕过所有队列；须记录已播出截断点 |
+
+### 4.1 Admin 控制面与实时链路的隔离
+
+Admin 与实时 API 共享 app 的进程和生命周期，但不共享媒体队列。会话事件通过
+有界 `asyncio.Queue` 以 `put_nowait` 投递给后台记录器；队列满或数据库故障时记录可缺失，
+但不能阻塞 ASR、LLM、TTS、render 或打断。
+
+新会话在 `session.start` 时一次性解析资源默认值和已发布人设，快照后不跟随管理修改。
+资产文件只通过鉴权 API 预览或下载，不作为公开静态目录。详细数据流和故障边界见
+[Admin 控制面架构](admin-control-plane.md)，单节点选型见
+[ADR-0005](decisions/0005-admin-control-plane-in-app.md)。
 
 `services/{asr,tts,render}-svc/` 均已实现本仓库协议对应的服务入口、流式处理、取消路径和
 自动化测试。ASR、TTS 已提供容器部署配置；render-svc 当前复用服务器上既有的 MuseTalk
@@ -192,7 +214,11 @@ web/
 │       │   └── useConversation.ts
 │       ├── media/                  # 采集、播放、解码、同步
 │       └── store/session.ts        # Zustand
-└── admin/                          # M2 管理后台占位
+└── admin/                          # React 管理后台，独立 Vite 开发应用
+    └── src/
+        ├── pages/                  # 总览、资源、人设、会话、系统
+        ├── components/             # 布局与可访问基础组件
+        └── api.ts                  # Cookie/CSRF 管理与统一错误
 ```
 
 ### 前端三个必须做对的点
@@ -224,7 +250,7 @@ getUserMedia({ audio: {
 
 | 通道 | 端点/标签 | 帧类型 | 内容 |
 |---|---|---|---|
-| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.5 |
+| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.6 |
 | **信令** | `POST /api/webrtc/offer/{session_id}` | JSON SDP | 非 trickle offer/answer |
 | **音频媒体** | WebRTC `audio` | 二进制 | 上行 16k PCM、下行 24k PCM |
 | **视频媒体** | WebRTC `video` | 二进制 | 下行 H.264 配置、IDR 与增量帧 |
@@ -291,7 +317,7 @@ buffer、PTS 同步和播放进度仍需维护。
 
 ```
 services/
-├── app/            ★ gateway + orchestrator + WebRTC 媒体转发（RAG 待实现）
+├── app/            ★ gateway + orchestrator + WebRTC 媒体转发 + Admin（RAG 待实现）
 ├── asr-svc/
 ├── llm-svc/
 ├── tts-svc/
@@ -304,6 +330,7 @@ services/
 | 环境 | 位置 | 说明 |
 |---|---|---|
 | 前端 | **Mac 本地** | `pnpm dev`，通过 Vite proxy 连服务器 app |
+| Admin | **Mac 本地** | `pnpm dev:admin`，独立端口 5274 并代理 `/api` |
 | app | Mac 或服务器 | 纯 CPU，本地开发更快 |
 | asr/tts/render | **仅服务器** | ASR 当前为 CPU Runtime；TTS/render 需 GPU |
 
@@ -330,7 +357,8 @@ ASR/TTS/render 协议服务，以及浏览器采集、播放、解码和同步�
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
 - render-svc 的自包含 GPU 容器，以及目标环境下的并发和长会话稳定性基线；
-- RAG、管理接口和 telemetry；
+- 形象预处理、音色注册和 RAG 索引处理器；Admin 当前将这些任务显式标记为阻塞；
+- 完整 OpenTelemetry 指标与生产告警链路；
 - WebRTC TURN fallback、ICE restart 与弱网/跨 NAT 实机验收；
 - ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；
 - TTS 的目标 GPU 构建、首块延迟、打断释放与端到端验证；

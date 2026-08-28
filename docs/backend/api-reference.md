@@ -1,7 +1,7 @@
 # 后端接口参考
 
 > 状态：当前实现基线<br>
-> 版本：app v0.1.0 / 浏览器传输 v0.5 / 推理流协议 v0.4<br>
+> 版本：app v0.2.0 / 浏览器传输 v0.6 / 推理流协议 v0.4<br>
 > 最后复核：2026-08-28<br>
 > 实现：`services/app/src/dh_app/`
 
@@ -17,7 +17,8 @@
 | TTS 服务端 | 协议网关、测试和容器部署已实现 | 目标 GPU 构建、模型输出与延迟尚待实机验证 |
 | render 服务端 | WebSocket 协议网关、测试和原生 MuseTalk/NVENC 后端已实现 | 目标 GPU 长回复与延迟尚待实机验证 |
 | LLM 服务端 | 使用 vLLM/OpenAI 兼容服务 | 仓库只保存部署说明 |
-| RAG、管理后台 API | 未实现 | 当前没有可调用路由 |
+| RAG | 未实现 | 当前没有可调用路由 |
+| 管理后台 API | 已实现 | 鉴权、资源、人设、会话与审计；推理处理器仍待接入 |
 
 接口字段的权威契约仍是：
 
@@ -36,6 +37,7 @@
 | `GET` | `/health` | 进程健康与当前会话数 | 已实现 |
 | WebSocket | `/ws/control` | 会话、状态、字幕、打断 | 已实现 |
 | `POST` | `/api/webrtc/offer/{session_id}` | WebRTC 非 trickle SDP offer/answer | 已实现 |
+| `GET/POST/...` | `/api/admin/*` | 管理后台鉴权、资源、会话、设置和审计 | 已实现 |
 | `GET/HEAD` | `/openapi.json` | FastAPI 自动生成的 HTTP OpenAPI | 框架自动提供 |
 | `GET/HEAD` | `/docs` | Swagger UI | 框架自动提供 |
 | `GET/HEAD` | `/docs/oauth2-redirect` | Swagger UI OAuth2 回调辅助页 | 框架自动提供，当前业务未使用 OAuth2 |
@@ -83,6 +85,26 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 ```bash
 curl http://127.0.0.1:18080/health
 ```
+
+### 3.2 管理后台 API
+
+管理 API 统一位于 `/api/admin`。除登录外均要求 `dh_admin_session` HttpOnly Cookie；
+POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话查询返回的 token。
+错误统一为 `code`、`message`、可选 `fieldErrors` 和 `requestId`。
+
+| 范围 | 端点 |
+|---|---|
+| 鉴权 | `/auth/login`、`/auth/logout`、`/auth/session` |
+| 总览 | `/overview`、`/services` |
+| 资源 | `/avatars`、`/voices`、`/knowledge-bases`、知识库 `/documents` |
+| 人设 | `/personas`、`/personas/versions`、`/personas/{id}/publish` |
+| 会话 | `/sessions`、`/sessions/{id}` |
+| 治理 | `/defaults`、`/settings`、`/jobs`、`/audit-logs` |
+
+列表响应使用 `page`、`pageSize`、`total`、`items`，`pageSize` 最大为 100。形象、音色和
+文档上传使用 multipart；源文件预览由鉴权端点 `/assets/{resource_id}/content` 提供。
+上传资源在处理器接入前保持 `blocked/PROCESSOR_NOT_CONFIGURED`，不能设为新会话默认值。
+会话文本只从升级后开始记录，默认保留 30 天；原始音视频永不落库。
 
 ## 4. 控制 WebSocket
 

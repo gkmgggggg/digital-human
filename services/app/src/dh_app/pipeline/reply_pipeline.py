@@ -1,4 +1,5 @@
 """Streaming LLM segmentation, TTS synthesis, and render speech production."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,10 +7,11 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 
+from ..admin.service import recorder
 from ..clients import LLMClient, TTSClient
 from ..clients.common import ServiceError
 from ..config import Settings
-from ..models.messages import ErrorCode, ErrorMessage, LlmDelta, SpeakStop
+from ..models.messages import AssistantText, ErrorCode, ErrorMessage, LlmDelta, SpeakStop
 from ..session import Session
 from .fsm import State
 from .render_relay import RenderRelay
@@ -40,9 +42,10 @@ class ReplyPipeline:
         session: Session,
         runtime: SessionRuntime,
         *,
+        utterance_id: str | None = None,
         on_interrupt: Callable[[Session, str], Awaitable[None]],
     ) -> None:
-        utterance_id = f"u_{uuid.uuid4().hex[:12]}"
+        utterance_id = utterance_id or f"u_{uuid.uuid4().hex[:12]}"
         utterance = session.interrupt.begin(utterance_id)
         generation = utterance.generation
         segments: asyncio.Queue[str | object] = asyncio.Queue(maxsize=8)
@@ -55,9 +58,7 @@ class ReplyPipeline:
             if consumer.done():
                 await consumer
             put_task = asyncio.create_task(segments.put(segment))
-            done, _ = await asyncio.wait(
-                {put_task, consumer}, return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _ = await asyncio.wait({put_task, consumer}, return_when=asyncio.FIRST_COMPLETED)
             if consumer in done:
                 put_task.cancel()
                 await asyncio.gather(put_task, return_exceptions=True)
@@ -70,12 +71,15 @@ class ReplyPipeline:
                 comma_min_chars=self.config.seg_comma_min_chars,
                 force_max_chars=self.config.seg_force_max_chars,
             )
-            messages = [{"role": "system", "content": self.config.system_prompt}]
+            messages = [
+                {"role": "system", "content": session.system_prompt or self.config.system_prompt}
+            ]
             messages.extend(
                 {"role": turn.role, "content": turn.text}
                 for turn in session.recent_history(self.config.history_turns)
             )
             remaining = self.config.max_reply_chars
+            first_delta = True
             async for delta in self.llm.stream(
                 messages,
                 session_id=session.id,
@@ -89,6 +93,15 @@ class ReplyPipeline:
                     break
                 remaining -= len(piece)
                 utterance.full_text += piece
+                if first_delta:
+                    recorder.emit(
+                        "event",
+                        session_id=session.id,
+                        utterance_id=utterance_id,
+                        event="llm_first_delta",
+                        value=None,
+                    )
+                    first_delta = False
                 await session.send(LlmDelta(text=piece))
                 for segment in segmenter.feed(piece):
                     await enqueue_segment(segment)
@@ -128,9 +141,7 @@ class ReplyPipeline:
             if session.fsm.state is State.SPEAKING:
                 await on_interrupt(session, f"{exc.service}.error")
             elif session.fsm.state is State.THINKING:
-                await set_session_state(
-                    session, State.LISTENING, reason=f"{exc.service}.error"
-                )
+                await set_session_state(session, State.LISTENING, reason=f"{exc.service}.error")
                 session.interrupt.complete(generation)
         except Exception:
             consumer.cancel()
@@ -142,6 +153,53 @@ class ReplyPipeline:
             elif session.fsm.state is State.THINKING:
                 await set_session_state(session, State.LISTENING, reason="pipeline.error")
                 session.interrupt.complete(generation)
+
+    async def run_precomposed(
+        self,
+        session: Session,
+        runtime: SessionRuntime,
+        text: str,
+        *,
+        utterance_id: str,
+        on_interrupt: Callable[[Session, str], Awaitable[None]],
+    ) -> None:
+        utterance = session.interrupt.begin(utterance_id)
+        utterance.full_text = text
+        generation = utterance.generation
+        segments: asyncio.Queue[str | object] = asyncio.Queue(maxsize=8)
+        consumer = asyncio.create_task(
+            self._consume_segments(session, runtime, segments, utterance_id, generation),
+            name=f"welcome-speech:{utterance_id}",
+        )
+        try:
+            await session.send(AssistantText(text=text))
+            segmenter = Segmenter(
+                first_min_chars=self.config.seg_first_min_chars,
+                comma_min_chars=self.config.seg_comma_min_chars,
+                force_max_chars=self.config.seg_force_max_chars,
+            )
+            for segment in [*segmenter.feed(text), *segmenter.flush()]:
+                await segments.put(segment)
+            await segments.put(_SEGMENT_END)
+            final_pts_us = await consumer
+            if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
+                return
+            if final_pts_us is not None:
+                runtime.awaiting_playback_generation = generation
+                runtime.awaiting_playback_utterance_id = utterance_id
+                await session.send(
+                    SpeakStop(utteranceId=utterance_id, reason="finished", finalPtsUs=final_pts_us)
+                )
+        except asyncio.CancelledError:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            raise
+        except Exception:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            log.exception("会话 %s 欢迎语流水线异常", session.id)
+            await session.send(ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="欢迎语播放失败"))
+            await on_interrupt(session, "welcome.error")
 
     async def _consume_segments(
         self,
@@ -164,15 +222,14 @@ class ReplyPipeline:
                 if not started:
                     self.render.discard_speech_end(runtime.render, utterance_id)
                     return None
-                return await self.render.finish_speech(
-                    runtime.render, utterance_id, render_end
-                )
+                return await self.render.finish_speech(runtime.render, utterance_id, render_end)
             assert isinstance(item, str)
             if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                 self.render.discard_speech_end(runtime.render, utterance_id)
                 return None
             if not started:
                 await set_session_state(session, State.SPEAKING, reason="tts.first-segment")
+                self._record_once(session, runtime, utterance_id, "speaking_started")
                 await self.render.begin_speech(
                     session,
                     runtime.render,
@@ -202,6 +259,7 @@ class ReplyPipeline:
         generation: int,
     ) -> None:
         pending = bytearray()
+        first_pcm = True
         frame_bytes = self.config.tts_sample_rate * self.config.audio_frame_ms // 1000 * 2
         async for chunk in self.tts.stream(
             text,
@@ -212,6 +270,9 @@ class ReplyPipeline:
         ):
             if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                 return
+            if first_pcm:
+                self._record_once(session, runtime, utterance_id, "tts_first_pcm")
+                first_pcm = False
             pending.extend(chunk)
             while len(pending) >= frame_bytes:
                 pcm = bytes(pending[:frame_bytes])
@@ -221,3 +282,22 @@ class ReplyPipeline:
             raise ServiceError("tts", "odd-length s16le PCM stream", retryable=False)
         if pending:
             await self.render.send_audio(runtime.render, bytes(pending))
+
+    @staticmethod
+    def _record_once(
+        session: Session,
+        runtime: SessionRuntime,
+        utterance_id: str,
+        event: str,
+    ) -> None:
+        key = (utterance_id, event)
+        if key in runtime.telemetry_events:
+            return
+        runtime.telemetry_events.add(key)
+        recorder.emit(
+            "event",
+            session_id=session.id,
+            utterance_id=utterance_id,
+            event=event,
+            value=None,
+        )

@@ -2,6 +2,7 @@
 
 全系统唯一的有状态之处（见 docs/backend/index.md）。推理服务必须保持无状态、可随时重启。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +14,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 from pydantic import BaseModel
 
+from .admin.service import recorder
 from .media.transport import Transport
 from .pipeline.fsm import SessionFSM, State
 from .pipeline.interrupt import InterruptController
@@ -34,6 +36,9 @@ class Session:
     voice_id: str = "voice_default"
     kb_id: str = "kb_default"
     created_at: float = field(default_factory=time.monotonic)
+    persona_version: int | None = None
+    system_prompt: str = ""
+    welcome_message: str = ""
 
     fsm: SessionFSM = field(init=False)
     interrupt: InterruptController = field(default_factory=InterruptController)
@@ -49,6 +54,7 @@ class Session:
     def _on_state_change(self, _prev: State, nxt: State) -> None:
         # FSM 回调是同步的，这里只记录，由调用方负责推送
         self._pending_state = nxt
+        recorder.emit("session.state", session_id=self.id, state=nxt.value)
 
     def take_pending_state(self) -> State | None:
         s, self._pending_state = self._pending_state, None
@@ -58,12 +64,35 @@ class Session:
         """向控制通道推送消息。控制通道与媒体通道分离，不会被媒体流阻塞。"""
         try:
             await self.control.send_text(msg.model_dump_json(exclude_none=True))
+            if getattr(msg, "type", None) == "error":
+                recorder.emit(
+                    "event",
+                    session_id=self.id,
+                    utterance_id=self.interrupt.current.id if self.interrupt.current else None,
+                    event="error",
+                    value=f"{getattr(msg, 'code', '')}: {getattr(msg, 'msg', '')}",
+                )
         except Exception as exc:  # noqa: BLE001 - a dead control socket must not break cleanup
             log.debug("会话 %s 控制通道发送失败: %s", self.id, exc)
 
-    def append_history(self, role: str, text: str) -> None:
+    def append_history(
+        self,
+        role: str,
+        text: str,
+        *,
+        utterance_id: str | None = None,
+        interrupted: bool = False,
+    ) -> None:
         if text:
             self.history.append(Turn(role, text))
+            recorder.emit(
+                "turn",
+                session_id=self.id,
+                utterance_id=utterance_id,
+                role=role,
+                text=text,
+                interrupted=interrupted,
+            )
 
     def recent_history(self, turns: int) -> list[Turn]:
         return self.history[-turns * 2 :] if turns > 0 else []
@@ -94,6 +123,7 @@ class SessionRegistry:
         sid = f"s_{uuid.uuid4().hex[:12]}"
         s = Session(id=sid, control=control)
         self._sessions[sid] = s
+        recorder.emit("session.created", session_id=sid)
         log.info("会话创建 %s（当前 %d 个）", sid, len(self._sessions))
         return s
 

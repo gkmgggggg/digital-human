@@ -6,7 +6,7 @@
 
 | 范围 | 位置 | 命令 | 当前覆盖 |
 |---|---|---|---|
-| 后端 | `services/app/tests/` | `cd services/app && uv run pytest` | 状态机、分句、打断、framing、背压、WebRTC 传输、客户端解析、编排、控制 WebSocket |
+| 后端 | `services/app/tests/` | `cd services/app && uv run pytest` | 状态机、分句、打断、framing、背压、WebRTC、编排、控制 WebSocket、admin 鉴权与资源管理 |
 | 后端静态检查 | `services/app/` | `cd services/app && uv run ruff check .` | Python 风格与基础静态规则 |
 | 前端类型 | `web/` | `cd web && pnpm typecheck` | 客户端和共享包类型 |
 | 前端构建 | `web/` | `cd web && pnpm build` | Vite/CSS/依赖与生产构建 |

@@ -1,4 +1,4 @@
-# 浏览器实时传输协议 v0.5
+# 浏览器实时传输协议 v0.6
 
 > 状态：当前实现契约
 > 完整说明与时序：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -28,7 +28,7 @@
 
 | type | 字段 | 约束/默认值 | 说明 |
 |---|---|---|---|
-| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略 | 开启会话 |
+| `session.start` | `avatarId`, `voiceId`, `kbId` | 均可省略 | 开启会话；省略时使用后台默认资源，无可用绑定时回退兼容 ID |
 | `text.input` | `text` | string，1～500 字符 | 无麦文本输入 |
 | `interrupt` | — | — | 手动打断 |
 | `playback.progress` | `utteranceId`, `spokenChars` | 字符数 ≥0 | 回报实际播放进度 |
@@ -42,6 +42,7 @@
 | `session.ready` | `sessionId`, `audioSampleRate`, `micSampleRate`, `transport`, `iceServers` | `transport` 固定为 `webrtc` |
 | `asr.partial` / `asr.final` | `text` | 识别中间/最终文本 |
 | `llm.delta` | `text` | 回复增量文本 |
+| `assistant.text` | `text`, `source` | 预置助手文本；当前 `source` 固定为 `welcome` |
 | `state` | `value` | `idle` / `listening` / `thinking` / `speaking` |
 | `media.start` | `mediaGeneration` | 开放一个媒体代际；会话开始及每次打断恢复后发送 |
 | `speak.start` | `utteranceId`, `mediaGeneration` | 开始播报并声明允许播放的媒体代际 |

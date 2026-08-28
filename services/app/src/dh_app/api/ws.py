@@ -1,4 +1,5 @@
 """WebSocket control channel and WebRTC HTTP signaling endpoint."""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +10,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from ..admin.service import recorder, resolve_session_profile
 from ..clients.common import ServiceError
 from ..config import settings
 from ..media.rtc_transport import WebRTCTransport
@@ -69,15 +71,28 @@ async def control_channel(ws: WebSocket) -> None:
         # child inference tasks and media resources cannot leak on abrupt closes.
         with CancelScope(shield=True):
             await orchestrator.close_session(session)
+            recorder.emit("session.ended", session_id=session.id, reason="control.closed")
             await registry.drop(session.id)
 
 
 async def _dispatch(session: Session, msg: ClientMessage) -> None:
     match msg:
         case SessionStart():
-            session.avatar_id = msg.avatarId
-            session.voice_id = msg.voiceId
-            session.kb_id = msg.kbId
+            profile = await resolve_session_profile(msg.avatarId, msg.voiceId, msg.kbId)
+            session.avatar_id = profile.avatar_id
+            session.voice_id = profile.voice_id
+            session.kb_id = profile.kb_id
+            session.persona_version = profile.persona_version
+            session.system_prompt = profile.system_prompt
+            session.welcome_message = profile.welcome_message
+            recorder.emit(
+                "session.profile",
+                session_id=session.id,
+                avatar_id=session.avatar_id,
+                voice_id=session.voice_id,
+                kb_id=session.kb_id,
+                persona_version=session.persona_version,
+            )
             _to_state(session, State.LISTENING, reason="session.start")
             await _push_state(session)
             if session.media is not None:
@@ -88,6 +103,9 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
                     await session.send(
                         ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="数字人渲染服务不可用")
                     )
+                else:
+                    if session.welcome_message.strip():
+                        await orchestrator.welcome(session, session.welcome_message)
 
         case Interrupt():
             await orchestrator.interrupt(session, reason="manual")
@@ -106,6 +124,7 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
 
         case SessionEnd():
             await orchestrator.close_session(session)
+            recorder.emit("session.ended", session_id=session.id, reason="client.end")
             await registry.drop(session.id)
 
 

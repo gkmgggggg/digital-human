@@ -3,6 +3,7 @@
 这些模型是后端运行时校验来源。当前前端 TypeScript 类型仍为手工同步；
 字段变更必须同时更新 shared/schemas、前端类型和两端测试。
 """
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -17,9 +18,9 @@ from ..pipeline.fsm import State
 
 class SessionStart(BaseModel):
     type: Literal["session.start"] = "session.start"
-    avatarId: str = "default"
-    voiceId: str = "voice_default"
-    kbId: str = "kb_default"
+    avatarId: str | None = None
+    voiceId: str | None = None
+    kbId: str | None = None
 
 
 class TextInput(BaseModel):
@@ -87,6 +88,12 @@ class LlmDelta(BaseModel):
     text: str
 
 
+class AssistantText(BaseModel):
+    type: Literal["assistant.text"] = "assistant.text"
+    text: str
+    source: Literal["welcome"] = "welcome"
+
+
 class StateChanged(BaseModel):
     type: Literal["state"] = "state"
     value: State
@@ -140,6 +147,7 @@ ServerMessage = Annotated[
     | AsrPartial
     | AsrFinal
     | LlmDelta
+    | AssistantText
     | StateChanged
     | MediaStart
     | SpeakStart

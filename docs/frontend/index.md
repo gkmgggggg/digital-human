@@ -1,7 +1,7 @@
 # 前端架构
 
-> 实现位置：`web/client/`、`web/packages/shared/`  
-> 技术栈：React 19、TypeScript、Vite、WebCodecs、Web Audio API
+> 实现位置：`web/client/`、`web/admin/`、`web/packages/shared/`
+> 技术栈：React 19、TypeScript、Vite、Tailwind CSS v4、Zustand、TanStack Query、WebCodecs、Web Audio API
 
 ## 职责边界
 
@@ -33,6 +33,24 @@ WebRTC 当前使用 SCTP DataChannel 而非 RTP Track，因此应用层音频主
 打断清理仍是必要组件。更完整的结构与传输决策见[系统架构规格](../architecture/system-specification.md)
 及 [ADR-0002](../architecture/decisions/0002-webrtc-datachannel-media.md)。本地运行方式见
 [`web/client/README.md`](../../web/client/README.md)。
+
+## 管理后台
+
+`web/admin/` 是独立 React 应用，生产由 app 同源托管在 `/admin`，不进入对话端媒体热路径。
+后台使用 TanStack Query 管理服务端状态并按路由懒加载；视觉采用浅色纸面控制室，同时保留
+青绿表示输入/健康、琥珀表示输出/处理中的语义。运行方式见
+[`web/admin/README.md`](../../web/admin/README.md)。
+
+开发时对话客户端使用 `5273`，Admin 使用独立的 `5274`：
+
+| 应用 | 开发命令 | 访问地址 |
+|---|---|---|
+| 对话客户端 | `pnpm dev` | `http://localhost:5273/` |
+| Admin | `pnpm dev:admin` | `http://localhost:5274/admin/` |
+
+生产不使用这两个 Vite 开发端口；Admin 构建产物由 FastAPI 在 `/admin/`
+托管。页面打开后如出现 `ADMIN_NOT_CONFIGURED`，表示后端管理员环境变量未配置，
+与 Admin Vite 服务器是否可达无关。
 
 ## 变更检查
 

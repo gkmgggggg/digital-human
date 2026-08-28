@@ -27,6 +27,7 @@
 | `services/app/` | FastAPI + asyncio + aiortc 后端；控制网关、会话状态、流水线编排和 WebRTC 媒体转发 |
 | `services/{asr,llm,tts,render}-svc/` | 下游推理服务契约与部署说明；不要假定已有完整推理实现 |
 | `web/client/` | React 19 + TypeScript + Vite 对话客户端 |
+| `web/admin/` | React 19 + TypeScript + Vite 管理后台 |
 | `web/packages/shared/` | 前端共享协议类型、framing 与传输抽象 |
 | `shared/schemas/` | 控制 WebSocket、WebRTC 媒体帧和内部推理流协议 |
 | `assets/` | 人设与素材占位；模型权重、形象视频和音色不进入 Git |
@@ -52,6 +53,17 @@ pnpm typecheck
 pnpm build
 pnpm dev
 ```
+
+`pnpm dev` 启动对话客户端，访问 <http://localhost:5273/>。管理后台需要另行启动：
+
+```bash
+cd web
+pnpm dev:admin
+```
+
+Admin 开发地址为 <http://localhost:5274/admin/>，不是 `5273/admin`。生产构建后由
+FastAPI 在后端同源 `/admin/` 托管。登录前还需在 app 中配置管理员环境变量，
+详见 [`web/admin/README.md`](web/admin/README.md)。
 
 浏览器麦克风需要 HTTPS 或 localhost 安全上下文，目标浏览器为支持 WebCodecs 的 Chrome/Edge。服务器部署与环境限制见[部署指南](docs/guides/index.md)。
 

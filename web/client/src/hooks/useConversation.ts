@@ -84,6 +84,9 @@ export function useConversation(
       case 'llm.delta':
         s.appendReply(msg.text)
         break
+      case 'assistant.text':
+        s.appendReply(msg.text)
+        break
       case 'speak.start':
         transport.current?.acceptGeneration(msg.mediaGeneration)
         s.startUtterance(msg.utteranceId)
