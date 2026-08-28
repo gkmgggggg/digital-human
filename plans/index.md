@@ -11,6 +11,7 @@
 - [WebRTC 媒体迁移](webrtc-media-migration.md)：已完成的浏览器媒体 DataChannel 迁移及实机验证边界。
 - [连续发言媒体流水线](continuous-utterance-media.md)：已完成的阶段性方案；现由 ADR-0004 的会话级持续视频替代。
 - [麦克风降噪与数字人输出防回灌方案](audio-echo-noise-suppression.md)：P2 草案，规划采集能力校验、输出参考检测、ASR 状态门控和扬声器实机验收。
+- [app 内部编排职责拆分](app-orchestration-responsibility-split.md)：已完成的内部重构，拆分输入、回复、Render 转发与会话运行时职责，不改变协议和用户行为。
 
 ## 新计划模板
 

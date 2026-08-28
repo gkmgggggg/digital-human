@@ -1,7 +1,7 @@
 # 系统架构规格
 
 > 状态：当前架构基线；未实现内容均显式标注  
-> 最后复核：2026-08-27
+> 最后复核：2026-08-28
 > 协议权威来源：`shared/schemas/`
 
 > 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite + shadcn/ui** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信**
@@ -140,7 +140,12 @@ services/app/
 │   │   └── backpressure.py         # 有界队列与非关键帧驱逐
 │   ├── pipeline/
 │   │   ├── fsm.py                  # 会话状态机
-│   │   ├── orchestrator.py         # 流水线主循环
+│   │   ├── orchestrator.py         # 会话入口与组件生命周期协调
+│   │   ├── runtime.py              # 会话任务与流运行时状态
+│   │   ├── input_pipeline.py       # ASR 输入事件流
+│   │   ├── reply_pipeline.py       # LLM→分句→TTS 发言流
+│   │   ├── render_relay.py         # 持续 Render 流与媒体转发
+│   │   ├── state.py                # 状态变更与消息推送
 │   │   ├── segmenter.py            # LLM 输出分句
 │   │   └── interrupt.py            # 打断与代际隔离
 │   ├── clients/                    # 全 async 下游客户端
@@ -156,11 +161,14 @@ RAG、管理接口和 telemetry 仍是目标能力；WebRTC 已实现，待真�
 
 | 模块 | 职责 | 关键约束 |
 |---|---|---|
-| `orchestrator.py` | 流水线主循环，串联全链路 | 任何环节不等待上游"完整输出" |
+| `orchestrator.py` 与流水线组件 | 协调会话入口并串联全链路 | 任何环节不等待上游"完整输出" |
 | `segmenter.py` | LLM 流式输出切句 | 首句 ≥6 字即切；句末标点切；≥30 字强制切 |
 | `interrupt.py` | 打断 | 独立通道，绕过所有队列；须记录已播出截断点 |
 
-`services/{asr,tts,render}-svc/` 当前以 README、接口契约和部署说明为主，尚未形成完整推理服务骨架。
+`services/{asr,tts,render}-svc/` 均已实现本仓库协议对应的服务入口、流式处理、取消路径和
+自动化测试。ASR、TTS 已提供容器部署配置；render-svc 当前复用服务器上既有的 MuseTalk
+Python 运行时、权重和预处理形象，尚未形成自包含的 GPU 容器。各服务的真实模型性能与
+端到端指标仍须按目标环境验收，不能用协议层自动化测试代替。
 
 ## 五、前端结构（pnpm monorepo）
 
@@ -316,15 +324,16 @@ proxy: {
 
 ## 十、当前差距
 
-FastAPI 骨架、控制 WebSocket、WebRTC DataChannel、传输抽象、二进制 framing、背压、ASR/TTS 协议网关与部署，
-以及浏览器采集/播放/解码/同步骨架已经实现并有对应验证。以下仍未完成：
+FastAPI 骨架、控制 WebSocket、WebRTC DataChannel、传输抽象、二进制 framing、背压，
+ASR/TTS/render 协议服务，以及浏览器采集、播放、解码和同步骨架已经实现，并有对应的
+协议层或模块级自动化验证。以下仍未完成：
 
 - 共享类型的 OpenAPI 自动生成与 CI 漂移校验；
-- render 推理服务的完整实现和 GPU 容器；
+- render-svc 的自包含 GPU 容器，以及目标环境下的并发和长会话稳定性基线；
 - RAG、管理接口和 telemetry；
 - WebRTC TURN fallback、ICE restart 与弱网/跨 NAT 实机验收；
 - ASR 真实麦克风/AEC/噪声和浏览器端到端延迟基线；
 - TTS 的目标 GPU 构建、首块延迟、打断释放与端到端验证；
-- render 的真实 GPU 与端到端验证。
+- render 与既有 MuseTalk GPU 运行时的正式端到端性能验收。
 
 具体迭代拆分应写入 [`plans/`](../../plans/index.md)，本节只记录架构能力缺口。

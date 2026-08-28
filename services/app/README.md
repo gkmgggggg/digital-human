@@ -15,7 +15,11 @@
 | `pipeline/segmenter.py` | LLM 流式分句，首句抢首帧 |
 | `pipeline/fsm.py` | 会话状态机 |
 | `pipeline/interrupt.py` | 打断控制 + 代际号 + 截断点记录 |
-| `pipeline/orchestrator.py` | ASR→LLM→分句→TTS→会话级持续 render 流 |
+| `pipeline/orchestrator.py` | 会话入口、打断、播放确认和组件生命周期协调 |
+| `pipeline/input_pipeline.py` | 麦克风 PCM→ASR/VAD 事件流 |
+| `pipeline/reply_pipeline.py` | LLM→分句→TTS→会话级持续 render 发言流 |
+| `pipeline/render_relay.py` | 持续 render 连接、媒体转发和代际切换 |
+| `pipeline/runtime.py` / `state.py` | 会话运行时状态与状态消息推送 |
 | `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
 

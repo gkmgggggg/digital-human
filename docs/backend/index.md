@@ -7,8 +7,9 @@
 
 `app` 是当前实际后端，合并承载控制 WebSocket、WebRTC 信令/媒体、会话状态、流水线编排和媒体转发。
 `asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`tts-svc` 已实现 CosyVoice 2
-协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`llm-svc` 和 `render-svc`
-当前主要提供服务契约与部署说明。所有下游必须按无状态、可取消、可重启的方式设计。
+协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`render-svc` 已实现持续
+MuseTalk/NVENC 流服务，当前复用服务器既有运行时并待自包含 GPU 容器及正式性能验收；
+`llm-svc` 主要提供 vLLM 部署说明。所有下游必须按无状态、可取消、可重启的方式设计。
 
 ## 不可破坏的约束
 
@@ -26,7 +27,12 @@
 |---|---|
 | `api/ws.py` | 控制 WebSocket 与 WebRTC SDP 信令入口 |
 | `session.py` | 会话数据与生命周期 |
-| `pipeline/orchestrator.py` | ASR→LLM→分句→TTS/render 流式编排 |
+| `pipeline/orchestrator.py` | 会话入口、打断、播放确认和组件生命周期协调 |
+| `pipeline/runtime.py` | 会话任务、播放确认和持续 Render 流的运行时状态 |
+| `pipeline/input_pipeline.py` | 麦克风 PCM→ASR/VAD 事件流 |
+| `pipeline/reply_pipeline.py` | LLM→分句→TTS→Render 发言流水线 |
+| `pipeline/render_relay.py` | 持续 Render 连接、媒体转发和代际切换临界区 |
+| `pipeline/state.py` | 状态机变更和控制消息推送 |
 | `pipeline/interrupt.py` | 打断、代际隔离与播放截断 |
 | `clients/` | 下游超时、流式解析和 abort 客户端 |
 | `media/` | framing、WebRTC DataChannel 传输、媒体代际和背压 |
