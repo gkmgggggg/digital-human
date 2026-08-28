@@ -5,7 +5,7 @@ import httpx
 
 from dh_app.clients.asr import ASRClient, AudioChunk
 from dh_app.clients.llm import LLMClient
-from dh_app.clients.render import RenderClient
+from dh_app.clients.render import RenderClient, RenderFrame, RenderSpeechEnded
 from dh_app.clients.tts import TTSClient
 from dh_app.media.framing import Frame, FrameType
 
@@ -126,6 +126,7 @@ async def test_llm_client_appends_speech_constraints_to_existing_system_prompt()
 async def test_tts_and_render_clients_parse_binary_streams():
     media = (
         Frame(FrameType.VIDEO_CONFIG, 0, b"cfg").encode()
+        + Frame(FrameType.AUDIO, 10_000, b"\x00\x01\x02\x03").encode()
         + Frame(FrameType.VIDEO_KEY, 10_000, b"idr").encode()
     )
 
@@ -147,6 +148,9 @@ async def test_tts_and_render_clients_parse_binary_streams():
         async def close(self):
             self.closed = True
 
+        async def recv(self):
+            return '{"type":"session.ready"}'
+
         def __aiter__(self):
             return self.results()
 
@@ -154,6 +158,7 @@ async def test_tts_and_render_clients_parse_binary_streams():
             await self.audio_ready.wait()
             yield media[:10]
             yield media[10:]
+            yield '{"type":"speech.ended","utteranceId":"u1","finalPtsUs":20000}'
 
     connection = Connection()
     seen = {}
@@ -178,24 +183,81 @@ async def test_tts_and_render_clients_parse_binary_streams():
         ]
     )
 
-    async def audio():
-        yield pcm
-
-    frames = [
-        frame
-        async for frame in render.stream(
-            audio(),
-            avatar_id="a1",
-            session_id="s1",
-            utterance_id="u1",
-            sample_rate=24000,
-        )
-    ]
+    stream = await render.open_session(
+        avatar_id="a1", session_id="s1", sample_rate=24000
+    )
+    await stream.start_speech("u1")
+    await stream.send_audio(pcm)
+    await stream.end_speech("u1")
+    events = [event async for event in stream.events()]
+    frames = [event for event in events if isinstance(event, RenderFrame)]
     assert [(frame.type, frame.payload) for frame in frames] == [
         (FrameType.VIDEO_CONFIG, b"cfg"),
+        (FrameType.AUDIO, b"\x00\x01\x02\x03"),
         (FrameType.VIDEO_KEY, b"idr"),
     ]
-    assert connection.sent == [b"\x00\x01\x02\x03", '{"type": "input.end"}']
+    ended = next(event for event in events if isinstance(event, RenderSpeechEnded))
+    assert (ended.utterance_id, ended.final_pts_us) == ("u1", 20_000)
+    controls = [json.loads(item) for item in connection.sent if isinstance(item, str)]
+    assert controls == [
+        {"type": "speech.start", "utteranceId": "u1"},
+        {"type": "speech.end", "utteranceId": "u1"},
+    ]
+    assert [item for item in connection.sent if isinstance(item, bytes)] == [pcm]
     assert seen["url"].startswith("ws://render/v1/render/stream?")
+    await stream.close()
     assert connection.closed is True
     await http.aclose()
+
+
+async def test_render_interrupt_waits_for_stream_ack():
+    class Connection:
+        def __init__(self):
+            self.incoming = asyncio.Queue()
+            self.closed = False
+
+        async def recv(self):
+            return '{"type":"session.ready"}'
+
+        async def send(self, message):
+            if isinstance(message, str):
+                payload = json.loads(message)
+                if payload["type"] == "speech.interrupt":
+                    await self.incoming.put(
+                        json.dumps(
+                            {
+                                "type": "speech.interrupted",
+                                "utteranceId": payload["utteranceId"],
+                                "interrupted": True,
+                            }
+                        )
+                    )
+
+        async def close(self):
+            self.closed = True
+            await self.incoming.put(None)
+
+        def __aiter__(self):
+            return self.results()
+
+        async def results(self):
+            while True:
+                item = await self.incoming.get()
+                if item is None:
+                    return
+                yield item
+
+    connection = Connection()
+
+    async def connector(_url, **_kwargs):
+        return connection
+
+    client = RenderClient("http://render", connector=connector)
+    stream = await client.open_session(
+        avatar_id="a1", session_id="s1", sample_rate=24000
+    )
+    reader = asyncio.create_task(anext(stream.events(), None))
+    assert await stream.interrupt("u1") is True
+    await stream.close()
+    await reader
+    await client.close()

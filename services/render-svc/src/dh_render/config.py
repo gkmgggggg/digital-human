@@ -24,6 +24,12 @@ class Settings:
     bitrate: int
     port: int
 
+    def __post_init__(self) -> None:
+        if self.sample_rate % self.fps:
+            raise ValueError("DH_RENDER_SAMPLE_RATE must be divisible by DH_RENDER_FPS")
+        if 50 % self.fps:
+            raise ValueError("DH_RENDER_FPS must divide the 50 Hz MuseTalk audio cadence")
+
     @classmethod
     def from_env(cls) -> Settings:
         return cls(

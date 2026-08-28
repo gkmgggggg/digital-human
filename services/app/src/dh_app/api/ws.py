@@ -9,6 +9,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from ..clients.common import ServiceError
 from ..config import settings
 from ..media.rtc_transport import WebRTCTransport
 from ..models.messages import (
@@ -80,7 +81,13 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
             _to_state(session, State.LISTENING, reason="session.start")
             await _push_state(session)
             if session.media is not None:
-                await orchestrator.start_audio(session)
+                try:
+                    await orchestrator.start_session(session)
+                except ServiceError as exc:
+                    log.warning("会话 %s 持续 render 启动失败: %s", session.id, exc)
+                    await session.send(
+                        ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="数字人渲染服务不可用")
+                    )
 
         case Interrupt():
             await orchestrator.interrupt(session, reason="manual")

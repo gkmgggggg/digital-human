@@ -1,4 +1,4 @@
-# 浏览器实时传输协议 v0.4
+# 浏览器实时传输协议 v0.5
 
 > 状态：当前实现契约
 > 完整说明与时序：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -43,6 +43,7 @@
 | `asr.partial` / `asr.final` | `text` | 识别中间/最终文本 |
 | `llm.delta` | `text` | 回复增量文本 |
 | `state` | `value` | `idle` / `listening` / `thinking` / `speaking` |
+| `media.start` | `mediaGeneration` | 开放一个媒体代际；会话开始及每次打断恢复后发送 |
 | `speak.start` | `utteranceId`, `mediaGeneration` | 开始播报并声明允许播放的媒体代际 |
 | `speak.stop` | `utteranceId`, `reason`, `finalPtsUs` | `finished` 携带最终音频 PTS；`interrupted` 不携带 |
 | `error` | `code`, `msg` | 结构化错误 |
@@ -85,11 +86,15 @@ DataChannel 每条二进制消息承载一个完整应用帧。基础媒体帧�
 | `0x04` | S→C `video` | H.264 解码器配置（SPS/PPS） |
 | `0x10` | C→S `audio` | PCM s16le 16kHz mono，推荐 20ms/包 |
 
-客户端只播放与最新 `speak.start.mediaGeneration` 相同的下行帧。未收到
-`speak.start` 的未来代际帧可有界暂存；旧代际必须丢弃。收到
-`speak.stop(reason=interrupted)` 后立即停止音频、清空视频队列、重置解码器并拒绝旧代际。
-收到 `speak.stop(reason=finished)` 后继续接收当前代际媒体，直到音频播放到 `finalPtsUs`，
-再清理媒体并发送 `playback.finished`。服务端收到确认后才从 speaking 切回 listening。
+客户端只播放最新 `media.start.mediaGeneration` 或 `speak.start.mediaGeneration` 对应的下行帧，
+旧代际必须丢弃。会话开始后视频持续存在：listening、thinking 与非说话时段使用同一套静默
+微动作，说话时在同一 H.264 解码时间线上切换为口型帧。未排期语音时，视频同步时钟退回
+AudioContext 的墙钟，不能因状态切换重置视频时间线。
+
+收到 `speak.stop(reason=interrupted)` 后立即停止音频、清空视频队列并重置解码器；随后等待
+新的 `media.start`，其第一帧应为 IDR。收到 `speak.stop(reason=finished)` 后继续保留当前视频流，
+直到音频播放到 `finalPtsUs` 后发送 `playback.finished`；只重置音频锚点，不清空视频或解码器。
+服务端收到确认后才从 speaking 切回 listening。
 
 `audio` DataChannel 使用可靠有序传输，保证最终 PTS 前的 PCM 不因过期而缺失；`video`
 DataChannel 使用 300ms 部分可靠有序传输，允许过期画面让位于实时性。音频和视频分通道，

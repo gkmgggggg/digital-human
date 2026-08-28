@@ -3,6 +3,7 @@
 - 状态：completed
 - 日期：2026-08-27
 - 关联需求：FR-301、FR-302、FR-303、FR-305、FR-401、NFR-007
+- 后续演进：已由 [ADR-0004](../docs/architecture/decisions/0004-session-continuous-avatar-video.md) 的会话级持续视频替代
 
 ## 目标
 
@@ -46,3 +47,5 @@
 - 音频 DataChannel 改为可靠有序；视频继续使用 300ms 部分可靠有序传输。
 - 验证通过：app 80 项 pytest、render-svc 5 项 pytest、两处 Ruff、前端 typecheck 与 build。
 - 未完成实机验证：真实 CosyVoice/MuseTalk/NVENC、Chrome 长回复、首帧、段间停顿、打断和音画同步。
+
+该计划记录 2026-08-27 的阶段性实现；当前权威架构不再按 utterance 重建 render 流。

@@ -204,7 +204,9 @@ getUserMedia({ audio: {
 
 **②b 上行采集用 AudioWorklet，不要用 MediaRecorder** —— MediaRecorder 输出 webm/opus，带编码延迟且服务端要解码。AudioWorklet 直接拿 Float32 PCM，降采样到 16k 后发送，每包 20~40ms。
 
-**③ 静默态与说话态无缝切换**：静默循环视频**本地预加载**，不走动态媒体通道。收到 `speak.start` 才切到下行视频流 —— 省掉待机期的持续带宽与渲染算力。
+**③ 静默态与说话态共用持续视频**：render-svc 从会话开始固定帧率输出。静默、listening
+和 thinking 直接输出预处理基础帧，不执行口型推理；speaking 在同一编码与 PTS 时间线上切换
+为 MuseTalk 帧。浏览器不切换素材源，正常说完也不重置解码器。
 
 ## 六、接口规格
 
@@ -214,7 +216,7 @@ getUserMedia({ audio: {
 
 | 通道 | 端点/标签 | 帧类型 | 内容 |
 |---|---|---|---|
-| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.4 |
+| **控制通道** | `/ws/control` | 文本 JSON | 会话、字幕、状态、打断。协议见 `shared/schemas/ws-protocol.md` v0.5 |
 | **信令** | `POST /api/webrtc/offer/{session_id}` | JSON SDP | 非 trickle offer/answer |
 | **音频媒体** | WebRTC `audio` | 二进制 | 上行 16k PCM、下行 24k PCM |
 | **视频媒体** | WebRTC `video` | 二进制 | 下行 H.264 配置、IDR 与增量帧 |
@@ -242,7 +244,7 @@ type: 0x01 音频 PCM (s16le)
 | `app ↔ asr-svc` | `WS /v1/asr/stream` | 二进制 PCM 上行，JSON partial/final 下行，单连接全双工 |
 | `app → vLLM` | `POST /v1/chat/completions` | **SSE**（OpenAI 兼容），`stream=true` |
 | `app → tts-svc` | `POST /v1/tts/stream` | 响应 **chunked** 二进制 PCM 块 |
-| `app ↔ render-svc` | `WS /v1/render/stream` | 二进制 PCM 上行，H.264 媒体记录下行 |
+| `app ↔ render-svc` | `WS /v1/render/stream` | 会话级连接；PCM 上行，持续 PCM/H.264 与控制事件下行 |
 | `app → 各服务` | `POST /v1/abort` | **打断专用，独立连接，不排队** |
 
 > `/v1/abort` 必须是独立 HTTP 连接。若复用连接池，打断信号会排在正在传输的响应之后 —— 这个坑很隐蔽，务必注意。

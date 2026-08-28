@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from dh_app.clients import ASREvent, RenderFrame
+from dh_app.clients import ASREvent, RenderFrame, RenderSpeechEnded
 from dh_app.config import Settings
 from dh_app.media.framing import FrameType
 from dh_app.pipeline.fsm import State
@@ -103,19 +103,61 @@ class FakeRender:
         self.aborted = []
         self.calls = 0
         self.audio_chunks = []
+        self.stream = FakeRenderStream(self)
 
-    async def stream(self, audio, **kwargs):
+    async def open_session(self, **kwargs):
         self.calls += 1
-        async for chunk in audio:
-            self.audio_chunks.append(chunk)
-        yield RenderFrame(FrameType.VIDEO_CONFIG, 0, b"cfg")
-        yield RenderFrame(FrameType.VIDEO_KEY, 0, b"idr")
+        return self.stream
 
     async def abort(self, session_id, utterance_id):
         self.aborted.append((session_id, utterance_id))
 
     async def close(self):
-        pass
+        await self.stream.close()
+
+
+class FakeRenderStream:
+    def __init__(self, owner):
+        self.owner = owner
+        self.events_queue = asyncio.Queue()
+        self.current_utterance = None
+        self.audio_samples = 0
+        self.interrupted = []
+        self.closed = False
+
+    async def events(self):
+        yield RenderFrame(FrameType.VIDEO_CONFIG, 0, b"cfg")
+        yield RenderFrame(FrameType.VIDEO_KEY, 0, b"idle")
+        while True:
+            event = await self.events_queue.get()
+            if event is None:
+                return
+            yield event
+
+    async def start_speech(self, utterance_id):
+        self.current_utterance = utterance_id
+
+    async def send_audio(self, pcm):
+        self.owner.audio_chunks.append(pcm)
+        pts = self.audio_samples * 1_000_000 // 24000
+        self.audio_samples += len(pcm) // 2
+        await self.events_queue.put(RenderFrame(FrameType.AUDIO, pts, pcm))
+        await self.events_queue.put(RenderFrame(FrameType.VIDEO_KEY, pts, b"speech"))
+
+    async def end_speech(self, utterance_id):
+        final_pts = self.audio_samples * 1_000_000 // 24000
+        await self.events_queue.put(RenderSpeechEnded(utterance_id, final_pts))
+        self.current_utterance = None
+
+    async def interrupt(self, utterance_id):
+        self.interrupted.append(utterance_id)
+        self.current_utterance = None
+
+    async def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        await self.events_queue.put(None)
 
 
 def make_session():
@@ -150,11 +192,14 @@ async def wait_for_reply(orchestrator, session):
 async def test_text_runs_full_streaming_pipeline():
     session, control = make_session()
     orchestrator = make_orchestrator()
+    await orchestrator.start_session(session)
     await orchestrator.submit_text(session, "介绍一下你自己")
     await wait_for_reply(orchestrator, session)
 
     types = [message["type"] for message in control.messages]
-    assert types == ["state", "llm.delta", "state", "speak.start", "speak.stop"]
+    assert types == [
+        "media.start", "state", "llm.delta", "state", "speak.start", "speak.stop"
+    ]
     assert session.fsm.state is State.SPEAKING
     speak_start = next(message for message in control.messages if message["type"] == "speak.start")
     assert speak_start["mediaGeneration"] == 1
@@ -175,6 +220,7 @@ async def test_text_runs_full_streaming_pipeline():
         ("user", "介绍一下你自己"),
         ("assistant", "你好，很高兴见到你。"),
     ]
+    await orchestrator.close_session(session)
 
 
 async def test_multiple_segments_share_one_render_stream_and_keep_order():
@@ -185,6 +231,7 @@ async def test_multiple_segments_share_one_render_stream_and_keep_order():
     )
     session, control = make_session()
 
+    await orchestrator.start_session(session)
     await orchestrator.submit_text(session, "连续回答")
     await wait_for_reply(orchestrator, session)
 
@@ -194,11 +241,13 @@ async def test_multiple_segments_share_one_render_stream_and_keep_order():
     assert audio_pts == [0, 10_000, 20_000]  # type: ignore[union-attr]
     stop = next(message for message in control.messages if message["type"] == "speak.stop")
     assert stop["finalPtsUs"] == 30_000
+    await orchestrator.close_session(session)
 
 
 async def test_interrupt_while_waiting_for_playback_commits_only_spoken_prefix():
     orchestrator = make_orchestrator()
     session, control = make_session()
+    await orchestrator.start_session(session)
     await orchestrator.submit_text(session, "开始回答")
     await wait_for_reply(orchestrator, session)
     utterance = session.interrupt.current
@@ -211,25 +260,29 @@ async def test_interrupt_while_waiting_for_playback_commits_only_spoken_prefix()
     assert session.history[-1].text == "你好……（被用户打断）"
     stops = [message for message in control.messages if message["type"] == "speak.stop"]
     assert [message["reason"] for message in stops] == ["finished", "interrupted"]
+    assert control.messages[-2]["type"] == "media.start"
+    await orchestrator.close_session(session)
 
 
 async def test_pcm_reaches_asr_and_final_starts_reply():
     events = [ASREvent("partial", "你"), ASREvent("final", "你好")]
     orchestrator = make_orchestrator(asr=FakeASR(events))
     session, control = make_session()
-    await orchestrator.start_audio(session)
+    await orchestrator.start_session(session)
     await orchestrator.push_audio(session, b"\x00\x00" * 320, 0)
     await wait_for_reply(orchestrator, session)
 
     assert "asr.partial" in [message["type"] for message in control.messages]
     assert "asr.final" in [message["type"] for message in control.messages]
     assert session.history[0].text == "你好"
+    await orchestrator.close_session(session)
 
 
 async def test_interrupt_cancels_reply_and_aborts_downstream():
     llm = SlowLLM()
     orchestrator = make_orchestrator(llm=llm)
     session, _ = make_session()
+    await orchestrator.start_session(session)
     await orchestrator.submit_text(session, "开始回答")
     for _ in range(20):
         if session.fsm.state is State.SPEAKING:
@@ -245,3 +298,4 @@ async def test_interrupt_cancels_reply_and_aborts_downstream():
     assert session.interrupt.current is not None and session.interrupt.current.interrupted
     assert session.media.cleared == 1  # type: ignore[union-attr]
     assert llm.aborted
+    await orchestrator.close_session(session)

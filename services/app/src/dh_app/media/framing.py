@@ -4,7 +4,7 @@
 
     [1B type][8B pts_us][4B length][payload...]
 
-协议定义见 shared/schemas/ws-protocol.md v0.3。
+协议定义见 shared/schemas/ws-protocol.md v0.5。
 音频与视频共用同一时间基（音频采样时钟），这是客户端做音视频同步的前提。
 """
 from __future__ import annotations

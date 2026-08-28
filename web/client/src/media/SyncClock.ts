@@ -24,7 +24,9 @@ export type FrameDecision = 'render' | 'wait' | 'drop'
 
 export class SyncClock {
   /** 音频时间轴原点：媒体 pts 0 对应的 AudioContext.currentTime */
-  private originSec: number | null = null
+  private audioOriginSec: number | null = null
+  /** 静默视频的墙钟原点；首个连续视频帧到达时建立。 */
+  private videoOriginSec: number | null = null
 
   constructor(
     private readonly ctx: AudioContext,
@@ -33,22 +35,40 @@ export class SyncClock {
 
   /** 首个音频块排期时调用，建立媒体时间与音频硬件时钟的映射 */
   anchor(firstPtsUs: number, scheduledAtSec: number): void {
-    this.originSec = scheduledAtSec - firstPtsUs / 1e6
+    this.audioOriginSec = scheduledAtSec - firstPtsUs / 1e6
+  }
+
+  /** 静默阶段没有可听音频，以 AudioContext 墙钟匀速播放连续视频。 */
+  anchorVideo(firstPtsUs: number): void {
+    if (this.videoOriginSec === null) {
+      this.videoOriginSec = this.ctx.currentTime - firstPtsUs / 1e6
+    }
   }
 
   get isAnchored(): boolean {
-    return this.originSec !== null
+    return this.audioOriginSec !== null
   }
 
-  /** 重锚。打断后新一轮发言需重建映射。 */
+  get isVideoAnchored(): boolean {
+    return this.videoOriginSec !== null
+  }
+
+  /** 结束或打断发言后只解除音频锚点，连续视频墙钟保持不变。 */
   reset(): void {
-    this.originSec = null
+    this.audioOriginSec = null
+  }
+
+  /** 会话关闭时清理全部时间轴。 */
+  resetAll(): void {
+    this.audioOriginSec = null
+    this.videoOriginSec = null
   }
 
   /** 当前音频播放位置（媒体时间轴，微秒）。未锚定时返回 null。 */
   nowUs(): number | null {
-    if (this.originSec === null) return null
-    return Math.round((this.ctx.currentTime - this.originSec) * 1e6)
+    const origin = this.audioOriginSec ?? this.videoOriginSec
+    if (origin === null) return null
+    return Math.round((this.ctx.currentTime - origin) * 1e6)
   }
 
   /**

@@ -1,4 +1,4 @@
-"""控制通道消息模型（浏览器传输协议 v0.4）。
+"""控制通道消息模型（浏览器传输协议 v0.5）。
 
 这些模型是后端运行时校验来源。当前前端 TypeScript 类型仍为手工同步；
 字段变更必须同时更新 shared/schemas、前端类型和两端测试。
@@ -92,6 +92,13 @@ class StateChanged(BaseModel):
     value: State
 
 
+class MediaStart(BaseModel):
+    """Declare the generation carrying the continuous ambient avatar stream."""
+
+    type: Literal["media.start"] = "media.start"
+    mediaGeneration: int = Field(ge=0)
+
+
 class SpeakStart(BaseModel):
     type: Literal["speak.start"] = "speak.start"
     utteranceId: str
@@ -134,6 +141,7 @@ ServerMessage = Annotated[
     | AsrFinal
     | LlmDelta
     | StateChanged
+    | MediaStart
     | SpeakStart
     | SpeakStop
     | ErrorMessage,

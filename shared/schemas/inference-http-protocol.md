@@ -1,9 +1,11 @@
-# 推理服务流协议 v0.3
+# 推理服务流协议 v0.4
 
 > 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
 
-本协议是 `services/app` 与无状态推理服务之间的工程契约。所有流必须支持请求取消。ASR 使用全双工 WebSocket；其他服务使用 HTTP。HTTP chunk 和 WebSocket message 都不得被当作业务帧边界，解析器必须支持任意拆包与粘包。
+本协议是 `services/app` 与推理服务之间的工程契约。所有流必须支持请求取消。ASR 与 render
+使用全双工 WebSocket，LLM 与 TTS 使用 HTTP。HTTP chunk 和 WebSocket message 都不得被当作
+业务帧边界，解析器必须支持任意拆包与粘包。
 
 ## 接口总览
 
@@ -15,7 +17,7 @@
 | LLM | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | TTS | `POST` | `/v1/tts/stream` | JSON | 原始 PCM 字节流 |
 | TTS | `POST` | `/v1/abort` | JSON | 响应体忽略 |
-| render | `WS` | `/v1/render/stream` | 二进制 PCM 消息 | 二进制自描述媒体记录消息 |
+| render | `WS` | `/v1/render/stream` | JSON 控制 + 二进制 PCM | JSON 事件 + 二进制音视频记录 |
 | render | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 
 路径表以默认配置的最终 URL 表示。LLM 客户端实际使用配置基址加 `/chat/completions` 或 `/abort`；默认基址以 `/v1` 结尾。
@@ -121,29 +123,53 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 查询：
 
 ```text
-avatar_id=<avatar-id>&session_id=<session-id>&utterance_id=<utterance-id>&sample_rate=24000&format=s16le
+avatar_id=<avatar-id>&session_id=<session-id>&sample_rate=24000&format=s16le
 ```
 
-连接建立后，app 持续发送二进制 s16le PCM 消息。一个 utterance 的所有 TTS 分句必须按序
-写入同一个连接；WebSocket message 不代表 PCM 帧边界。输入自然结束时发送文本消息：
+连接生命周期与业务会话一致。render-svc 创建 MuseTalk session 和 H.264 编码器后先发送：
 
 ```json
-{"type":"input.end"}
+{"type":"session.ready"}
 ```
 
-render-svc 同时返回二进制媒体记录。解析器不得依赖 WebSocket message 与业务记录一一对应：
+app 使用文本消息标记发言边界；两个边界之间发送的二进制消息是连续 s16le PCM，WebSocket
+message 不代表 PCM 帧边界：
+
+```json
+{"type":"speech.start","utteranceId":"u_4a11c07335ce"}
+{"type":"speech.end","utteranceId":"u_4a11c07335ce"}
+{"type":"speech.interrupt","utteranceId":"u_4a11c07335ce"}
+{"type":"session.end"}
+```
+
+render-svc 从连接就绪到 `session.end` 以固定帧率持续返回媒体记录。静默阶段只返回基础形象
+视频；说话阶段同时返回与视频帧对齐的 PCM 和口型视频。解析器不得依赖 WebSocket message
+与业务记录一一对应：
 
 ```text
-[1B type][8B relative_pts_us][4B payload_length][payload] ...
+[1B type][8B pts_us][4B payload_length][payload] ...
 ```
 
 整数为大端，payload 最大 8 MiB。允许类型：
 
+- `0x01`：24kHz 单声道 s16le 音频；
 - `0x04`：视频配置；
 - `0x02`：H.264 IDR；
 - `0x03`：H.264 非关键帧。
 
-`relative_pts_us` 相对于当前完整 utterance 起点，app 转换为会话输出时间基。流结束时不得残留不完整记录。
+`pts_us` 是从 render 会话起点开始单调递增的绝对媒体时间。发言输出完毕后服务返回：
+
+```json
+{"type":"speech.ended","utteranceId":"u_4a11c07335ce","finalPtsUs":2840000}
+```
+
+处理流内打断并清理在途语音后返回确认。app 必须等到确认再开放新的媒体代际：
+
+```json
+{"type":"speech.interrupted","utteranceId":"u_4a11c07335ce","interrupted":true}
+```
+
+打断不关闭 render 会话；下一视频帧必须是可独立解码的 IDR。流结束时不得残留不完整记录。
 
 ### `POST /v1/abort`
 
@@ -151,10 +177,12 @@ render-svc 同时返回二进制媒体记录。解析器不得依赖 WebSocket m
 {"sessionId":"s_7b6fbfe2a248","utteranceId":"u_4a11c07335ce"}
 ```
 
+该接口等价于流内 `speech.interrupt`，用于独立取消路径；只终止当前发言，不关闭持续连接。
+
 ## 通用要求
 
 - HTTP 流接口返回 2xx；WebSocket 流使用正常关闭表示完成。当前没有统一错误响应体 schema。
 - abort 必须通过独立请求及时处理，不能排在长流响应之后。
-- 推理服务不得持有需要跨请求恢复的业务会话状态。
+- 推理服务不得持有需要在连接关闭后恢复的业务会话状态；render 可在活动 WebSocket 内维护编码器和媒体时间线。
 - 请求取消、连接断开和 abort 后应立即释放 GPU、响应流及后台任务。
 - 未知 SSE 事件可以忽略；格式损坏、超大或残缺业务帧必须终止当前下游流，不能污染后续记录。

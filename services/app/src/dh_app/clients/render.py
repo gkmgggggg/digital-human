@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
@@ -21,6 +21,139 @@ class RenderFrame:
     payload: bytes
 
 
+@dataclass(slots=True, frozen=True)
+class RenderSpeechEnded:
+    utterance_id: str
+    final_pts_us: int
+
+
+RenderEvent = RenderFrame | RenderSpeechEnded
+
+
+class RenderSessionStream:
+    def __init__(
+        self,
+        connection: Any,
+        *,
+        on_close: Callable[[RenderSessionStream], None] | None = None,
+    ) -> None:
+        self._connection = connection
+        self._on_close = on_close
+        self._send_lock = asyncio.Lock()
+        self._interrupt_waiters: dict[str, asyncio.Future[bool]] = {}
+        self._closed = False
+
+    async def start_speech(self, utterance_id: str) -> None:
+        await self._send_control("speech.start", utterance_id)
+
+    async def send_audio(self, pcm: bytes) -> None:
+        if not pcm:
+            return
+        async with self._send_lock:
+            await self._connection.send(pcm)
+
+    async def end_speech(self, utterance_id: str) -> None:
+        await self._send_control("speech.end", utterance_id)
+
+    async def interrupt(self, utterance_id: str) -> bool:
+        loop = asyncio.get_running_loop()
+        waiter = loop.create_future()
+        self._interrupt_waiters[utterance_id] = waiter
+        await self._send_control("speech.interrupt", utterance_id)
+        try:
+            return await waiter
+        finally:
+            self._interrupt_waiters.pop(utterance_id, None)
+
+    async def events(self) -> AsyncIterator[RenderEvent]:
+        buf = bytearray()
+        try:
+            async for message in self._connection:
+                if isinstance(message, str):
+                    if self._resolve_interrupt(message):
+                        continue
+                    event = self._parse_control(message)
+                    if event is not None:
+                        yield event
+                    continue
+                buf.extend(message)
+                while len(buf) >= HEADER_SIZE:
+                    length = int.from_bytes(buf[9:13], "big")
+                    if length > MAX_PAYLOAD:
+                        raise ServiceError(
+                            "render", f"frame payload too large: {length}", retryable=False
+                        )
+                    total = HEADER_SIZE + length
+                    if len(buf) < total:
+                        break
+                    frame = decode(bytes(buf[:total]))
+                    del buf[:total]
+                    if frame.type in {
+                        FrameType.AUDIO,
+                        FrameType.VIDEO_CONFIG,
+                        FrameType.VIDEO_KEY,
+                        FrameType.VIDEO_DELTA,
+                    }:
+                        yield RenderFrame(frame.type, frame.pts_us, frame.payload)
+            if buf:
+                raise ServiceError("render", "truncated media frame", retryable=False)
+        except ServiceError:
+            raise
+        except (OSError, TimeoutError, websockets.WebSocketException) as exc:
+            raise ServiceError("render", str(exc)) from exc
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            try:
+                await self._send_control("session.end")
+            except (OSError, TimeoutError, websockets.WebSocketException):
+                pass
+            await self._connection.close()
+        finally:
+            if self._on_close is not None:
+                self._on_close(self)
+
+    def _resolve_interrupt(self, raw: str) -> bool:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+        if payload.get("type") != "speech.interrupted":
+            return False
+        utterance_id = payload.get("utteranceId")
+        interrupted = payload.get("interrupted")
+        if not isinstance(utterance_id, str) or not isinstance(interrupted, bool):
+            raise ServiceError("render", "invalid speech.interrupted event", retryable=False)
+        waiter = self._interrupt_waiters.get(utterance_id)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(interrupted)
+        return True
+
+    async def _send_control(self, kind: str, utterance_id: str | None = None) -> None:
+        payload: dict[str, str] = {"type": kind}
+        if utterance_id is not None:
+            payload["utteranceId"] = utterance_id
+        async with self._send_lock:
+            await self._connection.send(json.dumps(payload))
+
+    @staticmethod
+    def _parse_control(raw: str) -> RenderSpeechEnded | None:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ServiceError("render", "invalid control event", retryable=False) from exc
+        if payload.get("type") != "speech.ended":
+            return None
+        utterance_id = payload.get("utteranceId")
+        final_pts_us = payload.get("finalPtsUs")
+        if not isinstance(utterance_id, str) or not isinstance(final_pts_us, int):
+            raise ServiceError("render", "invalid speech.ended event", retryable=False)
+        return RenderSpeechEnded(utterance_id, final_pts_us)
+
+
 class RenderClient:
     def __init__(
         self,
@@ -35,36 +168,25 @@ class RenderClient:
         self._connector = connector
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout_s, trust_env=False)
+        self._sessions: set[RenderSessionStream] = set()
 
-    async def stream(
+    async def open_session(
         self,
-        audio: AsyncIterable[bytes],
         *,
         avatar_id: str,
         session_id: str,
-        utterance_id: str,
         sample_rate: int,
-    ) -> AsyncIterator[RenderFrame]:
+    ) -> RenderSessionStream:
+        query = urlencode(
+            {
+                "avatar_id": avatar_id,
+                "session_id": session_id,
+                "sample_rate": sample_rate,
+                "format": "s16le",
+            }
+        )
         connection = None
-        uploader: asyncio.Task[None] | None = None
-
-        async def upload() -> None:
-            assert connection is not None
-            async for chunk in audio:
-                if chunk:
-                    await connection.send(chunk)
-            await connection.send(json.dumps({"type": "input.end"}))
-
         try:
-            query = urlencode(
-                {
-                    "avatar_id": avatar_id,
-                    "session_id": session_id,
-                    "utterance_id": utterance_id,
-                    "sample_rate": sample_rate,
-                    "format": "s16le",
-                }
-            )
             connection = await self._connector(
                 f"{_websocket_endpoint(self.base_url, '/v1/render/stream')}?{query}",
                 ping_interval=None,
@@ -72,46 +194,24 @@ class RenderClient:
                 close_timeout=5.0,
                 max_size=MAX_PAYLOAD + HEADER_SIZE,
             )
-            uploader = asyncio.create_task(upload(), name=f"render-upload:{utterance_id}")
-            buf = bytearray()
-            async for message in connection:
-                if isinstance(message, str):
-                    continue
-                buf.extend(message)
-                while len(buf) >= HEADER_SIZE:
-                    length = int.from_bytes(buf[9:13], "big")
-                    if length > MAX_PAYLOAD:
-                        raise ServiceError(
-                            "render", f"frame payload too large: {length}", retryable=False
-                        )
-                    total = HEADER_SIZE + length
-                    if len(buf) < total:
-                        break
-                    frame = decode(bytes(buf[:total]))
-                    del buf[:total]
-                    if frame.type not in {
-                        FrameType.VIDEO_CONFIG,
-                        FrameType.VIDEO_KEY,
-                        FrameType.VIDEO_DELTA,
-                    }:
-                        continue
-                    yield RenderFrame(frame.type, frame.pts_us, frame.payload)
-            if buf:
-                raise ServiceError("render", "truncated media frame", retryable=False)
-            if uploader is not None:
-                if not uploader.done():
-                    raise ServiceError("render", "stream closed before input ended")
-                await uploader
+            ready = await asyncio.wait_for(connection.recv(), timeout=min(5.0, self._timeout_s))
+            if not isinstance(ready, str) or json.loads(ready).get("type") != "session.ready":
+                raise ServiceError("render", "render session did not become ready")
         except ServiceError:
-            raise
-        except (OSError, TimeoutError, websockets.WebSocketException) as exc:
-            raise ServiceError("render", str(exc)) from exc
-        finally:
-            if uploader is not None:
-                uploader.cancel()
-                await asyncio.gather(uploader, return_exceptions=True)
             if connection is not None:
                 await connection.close()
+            raise
+        except (OSError, TimeoutError, websockets.WebSocketException) as exc:
+            if connection is not None:
+                await connection.close()
+            raise ServiceError("render", str(exc)) from exc
+        except (json.JSONDecodeError, AttributeError) as exc:
+            if connection is not None:
+                await connection.close()
+            raise ServiceError("render", "invalid render session readiness event") from exc
+        stream = RenderSessionStream(connection, on_close=self._sessions.discard)
+        self._sessions.add(stream)
+        return stream
 
     async def abort(self, session_id: str, utterance_id: str) -> None:
         try:
@@ -123,6 +223,8 @@ class RenderClient:
             pass
 
     async def close(self) -> None:
+        sessions, self._sessions = self._sessions, set()
+        await asyncio.gather(*(stream.close() for stream in sessions), return_exceptions=True)
         if self._owns_client:
             await self._client.aclose()
 

@@ -14,8 +14,10 @@
 服务通过 `DH_RENDER_RUNTIME_ROOT` 动态加载其中的 MuseTalk 推理模块，但只暴露本仓库
 协议的 `19004` 端口，不调用 `8010`、WebRTC、LLM、ASR 或 TTS。
 
-每个 utterance 使用一条全双工 render WebSocket：app 按序发送所有 TTS 分句的 PCM，服务
-同时返回 H.264 记录。MuseTalk session、特征上下文和 NVENC 编码器在该 utterance 内只创建一次。
+每个浏览器会话使用一条全双工 render WebSocket。服务以固定帧率持续返回 H.264：静默、
+聆听和思考阶段直接读取预处理形象帧，不执行口型推理；收到 TTS PCM 后在同一时间线切换为
+MuseTalk 结果，并返回与视频 PTS 对齐的 PCM。MuseTalk session、特征上下文和 NVENC 编码器
+在会话内只创建一次；打断只清空当前语音并强制下一帧为 IDR，不关闭连接。
 
 ## 开发验证
 

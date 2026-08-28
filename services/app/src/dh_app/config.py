@@ -34,7 +34,6 @@ class Settings(BaseSettings):
     tts_endpoint: str = "http://127.0.0.1:19003"
     render_endpoint: str = "http://127.0.0.1:19004"
     downstream_timeout_s: float = 30.0
-    render_audio_queue_size: int = Field(default=16, ge=1, le=500)
 
     # ── 音频参数 ──
     mic_sample_rate: int = 16000       # 上行采样率，ASR 要求

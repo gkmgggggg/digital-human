@@ -9,6 +9,7 @@ MAX_PAYLOAD = 8 * 1024 * 1024
 
 
 class FrameType(IntEnum):
+    AUDIO = 0x01
     VIDEO_KEY = 0x02
     VIDEO_DELTA = 0x03
     VIDEO_CONFIG = 0x04

@@ -72,6 +72,9 @@ export function useConversation(
         if (msg.value === 'thinking' && s.state !== 'thinking') s.beginReply()
         s.setState(msg.value)
         break
+      case 'media.start':
+        transport.current?.acceptGeneration(msg.mediaGeneration)
+        break
       case 'asr.partial':
         s.setPartial(msg.text)
         break
@@ -87,7 +90,6 @@ export function useConversation(
         break
       case 'speak.stop':
         if (msg.reason === 'interrupted') {
-          transport.current?.rejectGeneration()
           player.current?.stopAll()
           renderer.current?.reset()
           s.endUtterance()
@@ -102,9 +104,7 @@ export function useConversation(
               type: 'playback.finished',
               utteranceId: msg.utteranceId,
             })
-            transport.current?.rejectGeneration()
             player.current?.stopAll()
-            renderer.current?.reset()
             store.getState().endUtterance()
           }
           if (player.current) player.current.finishAt(msg.finalPtsUs, finish)
@@ -209,6 +209,8 @@ export function useConversation(
     transport.current = null
     control.current?.close()
     control.current = null
+    clock.current?.resetAll()
+    clock.current = null
     await audioCtx.current?.close()
     audioCtx.current = null
     store.getState().reset()

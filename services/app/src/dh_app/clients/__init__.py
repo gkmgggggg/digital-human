@@ -2,7 +2,7 @@
 
 from .asr import ASRClient, ASREvent, AudioChunk
 from .llm import LLMClient
-from .render import RenderClient, RenderFrame
+from .render import RenderClient, RenderFrame, RenderSessionStream, RenderSpeechEnded
 from .tts import TTSClient
 
 __all__ = [
@@ -12,5 +12,7 @@ __all__ = [
     "LLMClient",
     "RenderClient",
     "RenderFrame",
+    "RenderSessionStream",
+    "RenderSpeechEnded",
     "TTSClient",
 ]

@@ -1,10 +1,10 @@
 # ADR-0003：按完整发言维持连续渲染与播放时间线
 
-- 状态：accepted
+- 状态：superseded
 - 日期：2026-08-27
 - 决策者：项目维护者
 - 关联需求：FR-301、FR-302、FR-303、FR-305、FR-401、NFR-007
-- 被替代：无
+- 被替代：[ADR-0004](0004-session-continuous-avatar-video.md)
 
 ## 背景
 

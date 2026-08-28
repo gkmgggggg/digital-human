@@ -10,8 +10,9 @@
 ## 不可破坏的约束
 
 - 控制 JSON 使用独立 WebSocket；高频媒体使用 WebRTC audio/video DataChannel，打断不能排在媒体队列之后。
-- 音频是播放主时钟。视频早到则等待，晚到则丢弃非关键帧追赶。
+- 有语音时音频是播放主时钟；静默时视频使用 AudioContext 墙钟继续推进。视频早到则等待，晚到则丢弃非关键帧追赶。
 - 打断时立即停止音频排期、清空视频队列并重置解码器。
+- 正常说完只重置音频锚点，保留持续视频队列、解码器和会话 PTS。
 - 媒体热路径避免 React 重渲染和多余对象分配；动效优先使用 `transform` 和 `opacity`。
 - 青绿表示输入/识别，琥珀表示推理/合成/输出；保留 `prefers-reduced-motion`。
 - 输出音量由 `AudioPlayer` 的 `GainNode` 在播放图内调节；静音与音量改变不得暂停、重排或重建音频源，以免改变 PTS 和视频同步主时钟。
@@ -25,7 +26,7 @@
 | `media/AudioCapture.ts` | AudioWorklet 采集与 16kHz PCM 上行 |
 | `media/AudioPlayer.ts` | 24kHz PCM 排期、播放进度和不影响排期的输出增益控制 |
 | `media/VideoRenderer.ts` | H.264 WebCodecs 解码与 Canvas 呈现 |
-| `media/SyncClock.ts` | 以音频 PTS 驱动视频同步 |
+| `media/SyncClock.ts` | 说话时以音频 PTS、静默时以墙钟驱动视频同步 |
 | `packages/shared` | 协议类型、framing、`RtcTransport` 和媒体代际过滤 |
 
 WebRTC 当前使用 SCTP DataChannel 而非 RTP Track，因此应用层音频主时钟、WebCodecs 和

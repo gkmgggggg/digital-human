@@ -7,6 +7,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -19,15 +20,18 @@ from .config import Settings
 from .framing import EncodedFrame
 
 log = logging.getLogger(__name__)
-_DONE = object()
 
 
 class RenderSession(Protocol):
+    def start_speech(self, utterance_id: str) -> None: ...
+
     def push_pcm(self, chunk: bytes) -> None: ...
 
-    def finish_input(self) -> None: ...
+    def finish_speech(self, utterance_id: str) -> None: ...
 
-    def next_frame(self, timeout: float) -> EncodedFrame | BaseException | object: ...
+    def interrupt_speech(self, utterance_id: str | None = None) -> bool: ...
+
+    def next_media(self, timeout: float) -> RenderedMedia | BaseException: ...
 
     def abort(self) -> None: ...
 
@@ -39,6 +43,18 @@ class RendererBackend(Protocol):
     def avatar_ids(self) -> list[str]: ...
 
     def create_session(self, avatar_id: str, session_id: str) -> RenderSession: ...
+
+
+@dataclass(slots=True, frozen=True)
+class RenderedMedia:
+    """One wall-clock video tick and its optional aligned speech audio."""
+
+    pts_us: int
+    video: tuple[EncodedFrame, ...]
+    audio: bytes | None = None
+    utterance_id: str | None = None
+    speech_ended: bool = False
+    final_pts_us: int | None = None
 
 
 @dataclass(slots=True)
@@ -53,7 +69,7 @@ class _RuntimeModules:
 
 
 class MuseTalkBackend:
-    """Load one shared MuseTalk model and create an isolated pipeline per request."""
+    """Load one shared MuseTalk model and create an isolated pipeline per session."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -102,8 +118,6 @@ class MuseTalkBackend:
 
 
 class NativeMuseTalkSession:
-    input_frame_bytes = 480 * 2  # 20 ms mono s16le at 24 kHz
-
     def __init__(
         self,
         settings: Settings,
@@ -114,16 +128,23 @@ class NativeMuseTalkSession:
     ) -> None:
         self.settings = settings
         self.modules = modules
+        self.input_frame_bytes = settings.sample_rate // 50 * 2
         self._input = bytearray()
+        self._audio_pending = bytearray()
+        self._audio_frames: deque[bytes] = deque()
+        self._speech_lock = threading.Lock()
+        self._current_utterance_id: str | None = None
         self._input_chunks = 0
-        self._input_finished = threading.Event()
+        self._expected_frames: int | None = None
+        self._speech_frames_emitted = 0
+        self._speech_output_started = False
+        self._media_epoch = 0
         self._stop = threading.Event()
-        self._done = threading.Event()
-        self._finish_lock = threading.Lock()
+        self._force_keyframe = threading.Event()
         self._closed = False
         self._frames_emitted = 0
-        self._expected_frames = 0
-        self._out: queue.Queue[EncodedFrame | BaseException | object] = queue.Queue(
+        self._last_speaking_frame = None
+        self._out: queue.Queue[RenderedMedia | BaseException] = queue.Queue(
             maxsize=settings.queue_size
         )
 
@@ -159,47 +180,103 @@ class NativeMuseTalkSession:
         for thread in self._threads:
             thread.start()
 
-    def push_pcm(self, chunk: bytes) -> None:
-        if self._input_finished.is_set() or self._stop.is_set():
-            return
-        self._input.extend(chunk)
-        while len(self._input) >= self.input_frame_bytes:
-            block = bytes(self._input[: self.input_frame_bytes])
-            del self._input[: self.input_frame_bytes]
-            self._push_input_frame(block)
-
-    def finish_input(self) -> None:
-        if self._input_finished.is_set():
-            return
-        if len(self._input) % 2:
-            self._put_error(ValueError("s16le stream ended with an incomplete sample"))
-            self._input_finished.set()
-            self._stop.set()
-            return
-        if self._input:
-            block = bytes(self._input).ljust(self.input_frame_bytes, b"\x00")
+    def start_speech(self, utterance_id: str) -> None:
+        if not utterance_id:
+            raise ValueError("utterance_id must not be empty")
+        with self._speech_lock:
+            if self._current_utterance_id is not None:
+                raise RuntimeError("a speech is already active")
+            self._current_utterance_id = utterance_id
             self._input.clear()
-            self._push_input_frame(block)
-        self._expected_frames = (self._input_chunks + 1) // 2
-        self._input_finished.set()
-        self._finish_if_complete()
+            self._audio_pending.clear()
+            self._audio_frames.clear()
+            self._input_chunks = 0
+            self._expected_frames = None
+            self._speech_frames_emitted = 0
+            self._speech_output_started = False
+            self._last_speaking_frame = None
 
-    def next_frame(self, timeout: float) -> EncodedFrame | BaseException | object:
+    def push_pcm(self, chunk: bytes) -> None:
+        if self._stop.is_set() or not chunk:
+            return
+        if len(chunk) % 2:
+            raise ValueError("s16le PCM chunk must contain complete samples")
+        blocks: list[bytes] = []
+        with self._speech_lock:
+            if self._current_utterance_id is None or self._expected_frames is not None:
+                raise RuntimeError("no writable speech is active")
+            self._input.extend(chunk)
+            self._audio_pending.extend(chunk)
+            while len(self._input) >= self.input_frame_bytes:
+                block = bytes(self._input[: self.input_frame_bytes])
+                del self._input[: self.input_frame_bytes]
+                blocks.append(block)
+            self._collect_audio_frames_locked()
+            media_epoch = self._media_epoch
+        for block in blocks:
+            self._push_input_frame(block, media_epoch)
+
+    def finish_speech(self, utterance_id: str) -> None:
+        blocks: list[bytes] = []
+        with self._speech_lock:
+            if self._current_utterance_id != utterance_id:
+                raise RuntimeError("speech is not active")
+            if self._expected_frames is not None:
+                return
+            if self._input:
+                block = bytes(self._input).ljust(self.input_frame_bytes, b"\x00")
+                self._input.clear()
+                blocks.append(block)
+            self._collect_audio_frames_locked(final=True)
+            self._expected_frames = (self._input_chunks + len(blocks) + 1) // 2
+            media_epoch = self._media_epoch
+        for block in blocks:
+            self._push_input_frame(block, media_epoch)
+        if self._expected_frames == 0:
+            raise ValueError("speech PCM must not be empty")
+
+    def interrupt_speech(self, utterance_id: str | None = None) -> bool:
+        with self._speech_lock:
+            current = self._current_utterance_id
+            if current is not None and utterance_id is not None and utterance_id != current:
+                return False
+            interrupted = current is not None
+            self._media_epoch += 1
+            if interrupted:
+                self._reset_speech_locked()
+            self._force_keyframe.set()
+        self.avatar.asr.flush_talk()
+        self._drain_avatar_results()
+        self._drain_output()
+        return interrupted
+
+    def next_media(self, timeout: float) -> RenderedMedia | BaseException:
         return self._out.get(timeout=timeout)
 
     def abort(self) -> None:
-        self._stop.set()
-        self.avatar.asr.flush_talk()
+        self.interrupt_speech()
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        self.abort()
+        self._stop.set()
+        self.avatar.asr.flush_talk()
         for thread in self._threads:
             thread.join(timeout=3)
 
-    def _push_input_frame(self, pcm: bytes) -> None:
+    def _collect_audio_frames_locked(self, *, final: bool = False) -> None:
+        frame_bytes = self.settings.sample_rate // self.settings.fps * 2
+        while len(self._audio_pending) >= frame_bytes:
+            self._audio_frames.append(bytes(self._audio_pending[:frame_bytes]))
+            del self._audio_pending[:frame_bytes]
+        if final and self._audio_pending:
+            self._audio_frames.append(
+                bytes(self._audio_pending).ljust(frame_bytes, b"\x00")
+            )
+            self._audio_pending.clear()
+
+    def _push_input_frame(self, pcm: bytes, media_epoch: int) -> None:
         while (
             self.avatar.asr.queue.qsize() >= self.settings.queue_size
             and not self._stop.is_set()
@@ -212,8 +289,11 @@ class NativeMuseTalkSession:
         expected = self.settings.render_sample_rate // 50
         if rendered.shape[0] != expected:
             rendered = np.resize(rendered, expected).astype(np.float32)
-        self.avatar.put_audio_frame(rendered)
-        self._input_chunks += 1
+        with self._speech_lock:
+            if media_epoch != self._media_epoch or self._current_utterance_id is None:
+                return
+            self.avatar.put_audio_frame(rendered)
+            self._input_chunks += 1
 
     def _drive(self) -> None:
         try:
@@ -227,28 +307,115 @@ class NativeMuseTalkSession:
         try:
             encoder = self._create_encoder()
             length = len(self.avatar.frame_list_cycle)
+            frame_interval = 1.0 / self.settings.fps
+            started_at = time.perf_counter()
             while not self._stop.is_set():
-                try:
-                    result, audio_frames, idx = self.avatar.res_frame_queue.get(timeout=0.1)
-                except queue.Empty:
-                    continue
-                if not any(audio_frame.type == 0 for audio_frame in audio_frames):
-                    continue
-                if result is None:
-                    frame = self.avatar.frame_list_cycle[
-                        self.modules.mirror_index(length, idx)
-                    ].copy()
-                else:
-                    frame = self.avatar.paste_back_frame(result, idx)
-                for packet in self._encode_frame(encoder, frame, self._frames_emitted):
-                    if not self._put(packet):
+                target = started_at + self._frames_emitted * frame_interval
+                remaining = target - time.perf_counter()
+                if remaining < -frame_interval:
+                    with self._speech_lock:
+                        speaking = self._current_utterance_id is not None
+                    if not speaking:
+                        self._frames_emitted += int((-remaining) // frame_interval)
+                        continue
+                if remaining > 0:
+                    self._stop.wait(remaining)
+                    if self._stop.is_set():
                         return
-                self._frames_emitted += 1
-                if self._finish_if_complete():
+
+                rendered = self._next_speaking_result()
+                audio: bytes | None = None
+                utterance_id: str | None = None
+                speech_ended = False
+                final_pts_us: int | None = None
+                if rendered is not None:
+                    result, _audio_frames, idx = rendered
+                    with self._speech_lock:
+                        if self._current_utterance_id is not None and self._audio_frames:
+                            audio = self._audio_frames.popleft()
+                            utterance_id = self._current_utterance_id
+                            self._speech_frames_emitted += 1
+                            self._speech_output_started = True
+                    if audio is not None:
+                        frame = (
+                            self.avatar.frame_list_cycle[
+                                self.modules.mirror_index(length, idx)
+                            ].copy()
+                            if result is None
+                            else self.avatar.paste_back_frame(result, idx)
+                        )
+                        self._last_speaking_frame = frame
+                    else:
+                        frame = self._idle_frame(length)
+                else:
+                    with self._speech_lock:
+                        active = self._current_utterance_id
+                        output_started = self._speech_output_started
+                    if active is not None and output_started and self._last_speaking_frame is not None:
+                        frame = self._last_speaking_frame
+                        audio = bytes(self.settings.sample_rate // self.settings.fps * 2)
+                        utterance_id = active
+                    else:
+                        frame = self._idle_frame(length)
+
+                pts_us = self._frames_emitted * 1_000_000 // self.settings.fps
+                with self._speech_lock:
+                    media_epoch = self._media_epoch
+                    force_keyframe = self._force_keyframe.is_set()
+                    if force_keyframe:
+                        self._force_keyframe.clear()
+                packets = tuple(
+                    self._encode_frame(
+                        encoder,
+                        frame,
+                        self._frames_emitted,
+                        force_keyframe=force_keyframe,
+                    )
+                )
+                with self._speech_lock:
+                    if media_epoch != self._media_epoch:
+                        continue
+                    self._frames_emitted += 1
+                    if (
+                        self._current_utterance_id is not None
+                        and self._expected_frames is not None
+                        and self._speech_frames_emitted >= self._expected_frames
+                    ):
+                        utterance_id = self._current_utterance_id
+                        speech_ended = True
+                        final_pts_us = (
+                            self._frames_emitted * 1_000_000 // self.settings.fps
+                        )
+                        self._reset_speech_locked()
+                if not self._put(
+                    RenderedMedia(
+                        pts_us=pts_us,
+                        video=packets,
+                        audio=audio,
+                        utterance_id=utterance_id,
+                        speech_ended=speech_ended,
+                        final_pts_us=final_pts_us,
+                    )
+                ):
                     return
         except Exception as exc:  # noqa: BLE001
             self._put_error(exc)
             self._stop.set()
+
+    def _next_speaking_result(self):
+        while True:
+            try:
+                item = self.avatar.res_frame_queue.get_nowait()
+            except queue.Empty:
+                return None
+            _result, audio_frames, _idx = item
+            if any(audio_frame.type == 0 for audio_frame in audio_frames):
+                return item
+
+    def _idle_frame(self, length: int):
+        return self.avatar.frame_list_cycle[
+            self.modules.mirror_index(length, self._frames_emitted)
+        ].copy()
 
     def _create_encoder(self):
         first = self.avatar.frame_list_cycle[0]
@@ -278,10 +445,19 @@ class NativeMuseTalkSession:
         codec.open()
         return codec
 
-    def _encode_frame(self, encoder, image, frame_index: int) -> list[EncodedFrame]:
+    def _encode_frame(
+        self,
+        encoder,
+        image,
+        frame_index: int,
+        *,
+        force_keyframe: bool = False,
+    ) -> list[EncodedFrame]:
         frame = self.modules.av.VideoFrame.from_ndarray(image, format="bgr24")
         frame.pts = frame_index
         frame.time_base = Fraction(1, self.settings.fps)
+        if force_keyframe:
+            frame.pict_type = self.modules.av.video.frame.PictureType.I
         pts_us = frame_index * 1_000_000 // self.settings.fps
         return [
             EncodedFrame(bytes(packet), pts_us, bool(packet.is_keyframe))
@@ -291,19 +467,33 @@ class NativeMuseTalkSession:
     def _put_error(self, exc: BaseException) -> None:
         self._put(exc)
 
-    def _finish_if_complete(self) -> bool:
-        if not self._input_finished.is_set() or self._frames_emitted < self._expected_frames:
-            return False
-        with self._finish_lock:
-            if self._done.is_set():
-                return True
-            self._done.set()
-            self._put(_DONE)
-            self._stop.set()
-            return True
+    def _reset_speech_locked(self) -> None:
+        self._current_utterance_id = None
+        self._input.clear()
+        self._audio_pending.clear()
+        self._audio_frames.clear()
+        self._input_chunks = 0
+        self._expected_frames = None
+        self._speech_frames_emitted = 0
+        self._speech_output_started = False
+        self._last_speaking_frame = None
 
-    def _put(self, item: EncodedFrame | BaseException | object) -> bool:
-        while not self._stop.is_set() or item is _DONE or isinstance(item, BaseException):
+    def _drain_avatar_results(self) -> None:
+        while True:
+            try:
+                self.avatar.res_frame_queue.get_nowait()
+            except queue.Empty:
+                return
+
+    def _drain_output(self) -> None:
+        while True:
+            try:
+                self._out.get_nowait()
+            except queue.Empty:
+                return
+
+    def _put(self, item: RenderedMedia | BaseException) -> bool:
+        while not self._stop.is_set() or isinstance(item, BaseException):
             try:
                 self._out.put(item, timeout=0.1)
                 return True
@@ -311,6 +501,3 @@ class NativeMuseTalkSession:
                 if self._stop.is_set():
                     return False
         return False
-
-
-DONE = _DONE

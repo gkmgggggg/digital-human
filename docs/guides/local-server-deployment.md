@@ -327,7 +327,8 @@ curl --fail http://127.0.0.1:19004/health
 
 运行时输入是 24kHz s16le PCM；服务增量降采样到 16kHz 供 MuseTalk 提取音频特征，
 视频以 25fps Annex-B H.264 输出，IDR 重复携带 SPS/PPS，使前端 WebCodecs 可从
-每次发言的首帧独立起解。
+会话首帧或打断后的恢复帧独立起解。render-svc 在会话内持续输出：静默阶段使用基础形象帧，
+说话阶段切换为 MuseTalk 推理帧，并复用同一个 NVENC 编码器。
 
 ## 9. 待确认清单
 

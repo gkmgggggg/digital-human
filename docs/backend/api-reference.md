@@ -1,8 +1,8 @@
 # 后端接口参考
 
 > 状态：当前实现基线<br>
-> 版本：app v0.1.0 / 浏览器传输 v0.4 / 推理流协议 v0.3<br>
-> 最后复核：2026-08-27<br>
+> 版本：app v0.1.0 / 浏览器传输 v0.5 / 推理流协议 v0.4<br>
+> 最后复核：2026-08-28<br>
 > 实现：`services/app/src/dh_app/`
 
 本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket/WebRTC 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
@@ -53,7 +53,7 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | LLM | `POST` | `/v1/abort` | 取消请求 |
 | TTS | `POST` | `/v1/tts/stream` | JSON → PCM 字节流 |
 | TTS | `POST` | `/v1/abort` | 取消请求 |
-| render | `WS` | `/v1/render/stream` | PCM 二进制消息 ↔ H.264 业务帧消息 |
+| render | `WS` | `/v1/render/stream` | 发言控制/PCM ↔ 持续 PCM/H.264 媒体流 |
 | render | `POST` | `/v1/abort` | 取消请求 |
 
 路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
@@ -281,6 +281,15 @@ POST /api/webrtc/offer/{sessionId}
 首个可合成分句开始处理时发送。`utteranceId` 用于关联播放进度和取消；
 `mediaGeneration` 指定浏览器本轮唯一允许播放的下行媒体代际。
 
+#### `media.start`
+
+```json
+{"type":"media.start","mediaGeneration":4}
+```
+
+会话启动和每次打断恢复后发送，用于开放持续视频的媒体代际。它不表示数字人正在说话；
+客户端在 listening 和 thinking 状态也应继续接收、解码和绘制该代际的视频。
+
 #### `speak.stop`
 
 ```json
@@ -400,15 +409,16 @@ PeerConnection 包含两个由浏览器创建的部分可靠有序 DataChannel�
 - `pts_us` 单位为微秒，音频和视频共享同一时间基。
 - 上行推荐每 20ms 一帧：16kHz × 20ms × 1 channel × 2 bytes = 640 bytes。
 - 下行以音频为主时钟；视频早于音频超过 40ms 时等待，晚于超过 80ms 时丢帧追赶。
-- render 返回相对当前分句的 PTS，app 加上分句音频起点后再发送给浏览器。
+- render 返回从会话连接起点单调递增的绝对 PTS，app 不再按分句或发言换算时间基。
+- 没有排期音频时，客户端使用 AudioContext 墙钟维持视频时间；有音频时切回音频 PTS 主时钟。
 - 长会话中应使用整数/BigInt 处理 64 位 PTS，避免浮点累计漂移。
 
 ### 5.5 背压与打断隔离
 
 音频和视频发送队列默认分别为 250/120 帧，视频软阈值 30、硬阈值 90。超过软阈值后
 可以丢弃 `VIDEO_DELTA`；配置和关键帧不主动丢弃。队列满且无可驱逐帧时，新帧可能被
-拒绝。打断会清空应用队列并推进媒体代际；客户端只播放 `speak.start.mediaGeneration`
-对应帧，因此已经进入 SCTP 缓冲的旧媒体也不会串入下一轮。
+拒绝。打断先暂停转发，等待 render 清空当前语音和在途输出的确认，再推进媒体代际并发送
+`media.start`；客户端只播放最新开放代际，因此已经进入 SCTP 缓冲的旧媒体不会串入下一轮。
 
 ### 5.6 Python 编码示例
 
@@ -438,6 +448,9 @@ sequenceDiagram
     A-->>C: SDP answer
     C->>A: audio/video DataChannel open
     C->>A: session.start
+    A->>R: WS /v1/render/stream（会话级持续连接）
+    R-->>A: session.ready + VIDEO_CONFIG + 持续静默视频
+    A-->>C: media.start + 持续视频
     A-->>C: state(listening)
     C->>A: audio DC: MIC_AUDIO frames
     A->>S: WS /v1/asr/stream
@@ -451,10 +464,9 @@ sequenceDiagram
     A-->>C: state(speaking) + speak.start(mediaGeneration)
     A->>T: POST /v1/tts/stream
     T-->>A: PCM stream
-    A->>R: WS /v1/render/stream（每个 utterance 一条连续流）
-    A-->>C: audio DC: AUDIO frames
-    R-->>A: VIDEO_CONFIG / VIDEO frames
-    A-->>C: video DC: VIDEO_CONFIG / VIDEO frames
+    A->>R: speech.start + 流式 PCM + speech.end
+    R-->>A: 对齐的 AUDIO / VIDEO + speech.ended
+    A-->>C: audio/video DC: AUDIO / VIDEO frames
     A-->>C: speak.stop(finished, finalPtsUs)
     C->>A: playback.finished
     A-->>C: state(listening)
@@ -631,31 +643,33 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 |---|---|---|
 | `avatar_id` | string | 会话选择的形象 ID |
 | `session_id` | string | 当前会话 ID |
-| `utterance_id` | string | 当前发言 ID |
 | `sample_rate` | integer | 默认 24000 |
 | `format` | string | `s16le` |
 
-连接建立后，app 将一个 utterance 的所有 TTS 分句按顺序作为二进制 s16le PCM 消息发送。
-消息边界没有 PCM 业务含义；输入结束时发送 `{"type":"input.end"}`。render-svc 可以在输入
-仍持续到达时并行返回视频，因此不会等待完整回复。
+连接与浏览器会话同生命周期。render-svc 完成 MuseTalk session 和编码器初始化后先发送
+`{"type":"session.ready"}`，随后固定帧率输出静默基础视频。发言使用 `speech.start`、二进制
+s16le PCM 和 `speech.end`；多个 TTS 分句按序写入同一发言，消息边界没有 PCM 业务含义。
 
 二进制下行消息由连续媒体记录组成：
 
 ```text
-[1B type][8B relative_pts_us][4B payload_length][payload] ...
+[1B type][8B pts_us][4B payload_length][payload] ...
 ```
 
 允许的响应类型：
 
 | type | 内容 |
 |---|---|
+| `0x01` | 与当前视频帧 PTS 对齐的 24kHz s16le PCM |
 | `0x04` | 视频解码器配置 SPS/PPS |
 | `0x02` | H.264 IDR |
 | `0x03` | H.264 非关键帧 |
 
-app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 payload 最大 8 MiB；流结束时存在残缺记录会被视为协议错误。其他合法 framing 类型会被忽略，未知 type 会导致解析错误。
+app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 payload 最大 8 MiB；流结束时存在残缺记录会被视为协议错误。未知 type 会导致解析错误。
 
-`relative_pts_us` 相对于当前完整 utterance 起点。app 在转发浏览器前转换为连续的会话输出 PTS。
+`pts_us` 是 render 会话的绝对媒体时间。正常发言输出完成后返回 `speech.ended` 和最终音频
+PTS，但视频继续输出。流内 `speech.interrupt` 返回 `speech.interrupted` 确认；打断后连接保留，
+下一视频帧强制为 IDR。完整控制消息定义见推理流协议 v0.4。
 
 ### 10.2 `POST /v1/abort`
 
@@ -665,6 +679,8 @@ app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 pa
   "utteranceId": "u_4a11c07335ce"
 }
 ```
+
+该请求只打断当前发言，不关闭会话级 render WebSocket。
 
 ## 11. 下游通用错误与取消语义
 
@@ -682,7 +698,7 @@ app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 pa
 - WebSocket 消息 `type`、字段名、必填性和约束；
 - 帧类型数值、13 字节头部、大端序和 PTS 微秒单位；
 - PCM 的采样率、声道和 s16le 格式；
-- render 相对 PTS 与 app 会话 PTS 的转换方式；
+- render 会话绝对 PTS、发言最终 PTS 与浏览器同步方式；
 - 控制/媒体双通道和独立 abort 路径。
 
 变更这些接口时，必须在同一变更中同步：

@@ -20,6 +20,8 @@ export class VideoRenderer {
   private rafId: number | null = null
   private ctx2d: CanvasRenderingContext2D | null = null
   private configured = false
+  private description: Uint8Array | null = null
+  private codec = 'avc1.42E01F'
   readonly stats: VideoRendererStats = {
     decoded: 0, rendered: 0, dropped: 0, queueDepth: 0, lastDriftMs: null,
   }
@@ -39,6 +41,12 @@ export class VideoRenderer {
   /** 用服务端下发的 SPS/PPS 初始化解码器。必须在首个视频帧之前调用。 */
   configure(description: Uint8Array, codec = 'avc1.42E01F'): void {
     this.close()
+    this.description = description.slice()
+    this.codec = codec
+    this.createDecoder()
+  }
+
+  private createDecoder(): void {
     const decoder = new VideoDecoder({
       output: (frame) => this.onDecoded(frame),
       error: (e) => {
@@ -46,8 +54,10 @@ export class VideoRenderer {
       },
     })
     decoder.configure({
-      codec,
-      description: description.byteLength > 0 ? description : undefined,
+      codec: this.codec,
+      description: this.description && this.description.byteLength > 0
+        ? this.description
+        : undefined,
       optimizeForLatency: true,
     })
     this.decoder = decoder
@@ -76,6 +86,7 @@ export class VideoRenderer {
   }
 
   private onDecoded(frame: VideoFrame): void {
+    if (!this.clock.isVideoAnchored) this.clock.anchorVideo(frame.timestamp)
     this.stats.decoded += 1
     this.queue.push(frame)
     this.stats.queueDepth = this.queue.length
@@ -128,15 +139,17 @@ export class VideoRenderer {
     this.ctx2d.drawImage(frame, 0, 0)
   }
 
-  /** 打断：清空待渲染帧并复位解码器。 */
+  /** 打断：清空待渲染帧并复位解码器，保留配置等待新的 IDR。 */
   reset(): void {
     for (const f of this.queue) f.close()
     this.queue = []
     this.stats.queueDepth = 0
-    if (this.decoder?.state === 'configured') {
+    if (this.description !== null) {
       try {
-        this.decoder.reset()
+        if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
+        this.decoder = null
         this.configured = false
+        this.createDecoder()
       } catch { /* 忽略 */ }
     }
   }
