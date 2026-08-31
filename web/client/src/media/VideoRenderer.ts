@@ -22,6 +22,7 @@ export class VideoRenderer {
   private configured = false
   private description: Uint8Array | null = null
   private codec = 'avc1.42E01F'
+  private needsKeyFrame = true
   readonly stats: VideoRendererStats = {
     decoded: 0, rendered: 0, dropped: 0, queueDepth: 0, lastDriftMs: null,
   }
@@ -62,6 +63,7 @@ export class VideoRenderer {
     })
     this.decoder = decoder
     this.configured = true
+    this.needsKeyFrame = true
     this.startLoop()
   }
 
@@ -71,7 +73,10 @@ export class VideoRenderer {
 
   decode(nal: Uint8Array, ptsUs: number, isKey: boolean): void {
     if (!this.decoder || this.decoder.state !== 'configured') return
-    // 解码器出错后只能从关键帧恢复，非关键帧直接丢弃避免污染
+    // configure/reset 后 WebCodecs 强制要求首帧为关键帧。打断时控制与媒体走不同
+    // 通道，旧 delta 可能晚到；恢复 IDR 也可能被部分可靠传输丢弃，因此持续门禁到
+    // 真正提交关键帧为止。
+    if (this.needsKeyFrame && !isKey) return
     try {
       this.decoder.decode(
         new EncodedVideoChunk({
@@ -80,7 +85,9 @@ export class VideoRenderer {
           data: nal,
         }),
       )
+      if (isKey) this.needsKeyFrame = false
     } catch (e) {
+      this.needsKeyFrame = true
       this.onError?.(e instanceof Error ? e : new Error(String(e)))
     }
   }
@@ -166,5 +173,6 @@ export class VideoRenderer {
     }
     this.decoder = null
     this.configured = false
+    this.needsKeyFrame = true
   }
 }

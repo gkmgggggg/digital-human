@@ -93,6 +93,9 @@ export function useConversation(
         break
       case 'speak.stop':
         if (msg.reason === 'interrupted') {
+          // 控制与媒体通道相互独立：先拒绝旧代际，避免 reset 后残留 delta
+          // 抢在新代际 IDR 之前进入刚配置的 VideoDecoder。
+          transport.current?.rejectGeneration()
           player.current?.stopAll()
           renderer.current?.reset()
           s.endUtterance()
@@ -221,6 +224,7 @@ export function useConversation(
 
   const interrupt = useCallback(() => {
     // 先本地停声，再通知服务端 —— 用户的感受优先于服务端状态一致性
+    transport.current?.rejectGeneration()
     player.current?.stopAll()
     renderer.current?.reset()
     control.current?.send({ type: 'interrupt' })
