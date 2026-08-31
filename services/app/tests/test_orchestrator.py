@@ -315,3 +315,31 @@ async def test_interrupt_cancels_reply_and_aborts_downstream():
     assert session.media.cleared == 1  # type: ignore[union-attr]
     assert llm.aborted
     await orchestrator.close_session(session)
+
+
+async def test_downstream_closing_render_stream_reports_fault():
+    """渲染服务单方面关流（哪怕是 1000 正常关闭）必须立刻告知前端，而不是留下黑屏。"""
+    session, control = make_session()
+    render = FakeRender()
+    orchestrator = make_orchestrator(render=render)
+    await orchestrator.start_session(session)
+
+    runtime = orchestrator._get_runtime(session).render
+    await render.stream.events_queue.put(None)  # 下游结束迭代，等价于对端关闭连接
+    await asyncio.wait_for(runtime.task, timeout=1)
+
+    assert runtime.error is not None
+    errors = [m for m in control.messages if m["type"] == "error"]
+    assert errors and errors[-1]["code"] == "RENDER_BUSY"
+
+
+async def test_deliberate_close_does_not_report_fault():
+    """主动结束会话时同一条路径不得误报渲染故障。"""
+    session, control = make_session()
+    orchestrator = make_orchestrator()
+    await orchestrator.start_session(session)
+    await orchestrator.close_session(session)
+
+    runtime = orchestrator._get_runtime(session).render
+    assert runtime.error is None
+    assert not [m for m in control.messages if m["type"] == "error"]

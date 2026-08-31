@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from .avatar_processing import is_prepared_flashhead_avatar
-from .backend import RenderedMedia
+from .backend import RenderedMedia, validate_encoder_size
 from .config import Settings
 from .framing import EncodedFrame
 
@@ -418,6 +418,7 @@ class NativeFlashHeadSession:
 
     def _create_encoder(self):
         height, width = self._idle_frame.shape[:2]
+        validate_encoder_size(width, height)
         codec = self.modules.av.CodecContext.create("h264_nvenc", "w")
         codec.width = width
         codec.height = height

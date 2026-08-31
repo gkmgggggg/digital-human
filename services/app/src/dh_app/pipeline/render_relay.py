@@ -8,7 +8,7 @@ from ..clients import RenderClientRouter, RenderFrame, RenderSessionStream, Rend
 from ..clients.common import ServiceError
 from ..config import Settings
 from ..media.framing import FrameType
-from ..models.messages import MediaStart, SpeakStart
+from ..models.messages import ErrorCode, ErrorMessage, MediaStart, SpeakStart
 from ..session import Session
 from .runtime import RenderRuntime
 
@@ -117,6 +117,7 @@ class RenderRelay:
         await self._ready_stream(runtime).send_audio(pcm)
 
     async def close(self, runtime: RenderRuntime) -> None:
+        runtime.closing = True
         if runtime.stream is not None:
             await runtime.stream.close()
             runtime.stream = None
@@ -155,15 +156,29 @@ class RenderRelay:
                             event.pts_us,
                             key=event.type is FrameType.VIDEO_KEY,
                         )
+            # 迭代自然结束 = 渲染服务单方面关闭了连接。即便对端用 1000 正常关闭，
+            # 对本会话也是故障：媒体已经停了，必须显式失败而不是静默留下黑屏。
+            await self._fail(session, runtime, ServiceError("render", "渲染流已被下游关闭"))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - propagate stream failure to speech waiters
-            runtime.error = exc
-            for future in runtime.ends.values():
-                if not future.done():
-                    future.set_exception(exc)
-            runtime.ends.clear()
-            log.warning("会话 %s 持续 render 流异常: %s", session.id, exc)
+            await self._fail(session, runtime, exc)
+
+    async def _fail(self, session: Session, runtime: RenderRuntime, exc: BaseException) -> None:
+        if runtime.closing or runtime.error is not None:
+            return
+        runtime.error = exc
+        for future in runtime.ends.values():
+            if not future.done():
+                future.set_exception(exc)
+        runtime.ends.clear()
+        log.warning("会话 %s 持续 render 流异常: %s", session.id, exc)
+        try:
+            await session.send(
+                ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="数字人渲染中断，请重新开始会话")
+            )
+        except Exception:  # 控制通道可能已经断开
+            log.debug("会话 %s 渲染故障通知发送失败", session.id, exc_info=True)
 
     @staticmethod
     def _ready_stream(runtime: RenderRuntime) -> RenderSessionStream:

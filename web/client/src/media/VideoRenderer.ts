@@ -21,7 +21,9 @@ export class VideoRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null
   private configured = false
   private description: Uint8Array | null = null
-  private codec = 'avc1.42E01F'
+  // Baseline Level 5.1。level 只是解码能力声明，声明高不影响低分辨率流，
+  // 而锁在 3.1（1280x720）会让竖屏 1080x1920 形象无法解码。
+  private codec = 'avc1.42E033'
   private needsKeyFrame = true
   readonly stats: VideoRendererStats = {
     decoded: 0, rendered: 0, dropped: 0, queueDepth: 0, lastDriftMs: null,
@@ -40,7 +42,7 @@ export class VideoRenderer {
   }
 
   /** 用服务端下发的 SPS/PPS 初始化解码器。必须在首个视频帧之前调用。 */
-  configure(description: Uint8Array, codec = 'avc1.42E01F'): void {
+  configure(description: Uint8Array, codec = 'avc1.42E033'): void {
     this.close()
     this.description = description.slice()
     this.codec = codec

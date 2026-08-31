@@ -214,6 +214,7 @@ async def _stream_media_ws(
 ) -> None:
     receiver: asyncio.Task[None] | None = None
     acquired = False
+    failure: BaseException | None = None
     send_lock = asyncio.Lock()
 
     async def send_json(payload: dict[str, object]) -> None:
@@ -324,6 +325,10 @@ async def _stream_media_ws(
                 )
     except WebSocketDisconnect:
         active.closed.set()
+    except Exception as exc:
+        # 用 1000 关闭会让上游把渲染故障当成正常结束，导致浏览器黑屏且没有任何提示。
+        failure = exc
+        log.exception("render stream failed for session %s (avatar %s)", session_id, avatar_id)
     finally:
         active.closed.set()
         await registry.unregister(session_id, active)
@@ -336,7 +341,10 @@ async def _stream_media_ws(
         if acquired:
             capacity.release()
         with suppress(RuntimeError, WebSocketDisconnect):
-            await websocket.close(code=1000)
+            if failure is None:
+                await websocket.close(code=1000)
+            else:
+                await websocket.close(code=1011, reason=str(failure)[:120])
 
 
 app = create_app()

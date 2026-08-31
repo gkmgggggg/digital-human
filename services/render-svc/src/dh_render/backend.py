@@ -58,6 +58,16 @@ class RenderedMedia:
     final_pts_us: int | None = None
 
 
+def validate_encoder_size(width: int, height: int) -> None:
+    """yuv420p 要求宽高均为偶数；奇数尺寸的形象素材会让 nvenc 在建流时失败。"""
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"avatar frame size is invalid: {width}x{height}")
+    if width % 2 or height % 2:
+        raise RuntimeError(
+            f"avatar frame size {width}x{height} is not even; yuv420p requires even dimensions"
+        )
+
+
 @dataclass(slots=True)
 class _RuntimeModules:
     muse_real: type
@@ -185,8 +195,7 @@ class NativeMuseTalkSession:
         self._threads = [
             threading.Thread(target=self._drive, name=f"render-drive-{session_id}", daemon=True),
             threading.Thread(
-                target=self.avatar.inference,
-                args=(self._stop,),
+                target=self._run_inference,
                 name=f"render-infer-{session_id}",
                 daemon=True,
             ),
@@ -314,6 +323,14 @@ class NativeMuseTalkSession:
             self.avatar.put_audio_frame(rendered)
             self._input_chunks += 1
 
+    def _run_inference(self) -> None:
+        """上游推理循环。裸线程里的异常必须回传，否则渲染会静默停在待机帧。"""
+        try:
+            self.avatar.inference(self._stop)
+        except Exception as exc:  # noqa: BLE001
+            self._put_error(exc)
+            self._stop.set()
+
     def _drive(self) -> None:
         try:
             while not self._stop.is_set():
@@ -439,6 +456,7 @@ class NativeMuseTalkSession:
     def _create_encoder(self):
         first = self.avatar.frame_list_cycle[0]
         height, width = first.shape[:2]
+        validate_encoder_size(width, height)
         codec = self.modules.av.CodecContext.create("h264_nvenc", "w")
         codec.width = width
         codec.height = height
@@ -456,7 +474,8 @@ class NativeMuseTalkSession:
             "g": str(self.settings.fps),
             "bf": "0",
             "profile": "baseline",
-            "level": "3.1",
+            # 不锁定 H.264 level：形象分辨率由上传素材决定（竖屏 1080x1920 已超出
+            # level 3.1 的 1280x720 上限），锁定会让 nvenc 直接创建失败。
             "repeat_headers": "1",
             "annexb": "1",
             "rc-lookahead": "0",

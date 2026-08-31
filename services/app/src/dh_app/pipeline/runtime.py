@@ -18,6 +18,8 @@ class RenderRuntime:
     error: BaseException | None = None
     forward_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     epoch: int = 0
+    closing: bool = False
+    """Set before a deliberate shutdown so the forwarder does not report a fault."""
 
 
 @dataclass

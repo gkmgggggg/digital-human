@@ -6,9 +6,15 @@ from collections import OrderedDict, deque
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from dh_render.avatar_processing import REQUIRED_AVATAR_PATHS
-from dh_render.backend import MuseTalkBackend, NativeMuseTalkSession, RenderedMedia
+from dh_render.backend import (
+    MuseTalkBackend,
+    NativeMuseTalkSession,
+    RenderedMedia,
+    validate_encoder_size,
+)
 from dh_render.config import Settings
 
 
@@ -152,3 +158,14 @@ def test_backend_discovers_and_lazy_loads_prepared_avatar(tmp_path, monkeypatch)
     assert backend.avatar_ids == ["default", "av_new", "default_avatar"]
     assert backend.create_session("av_new", "s_new") == ("av_new", "s_new")
     assert loaded == ["av_new"]
+
+
+def test_even_sizes_are_accepted():
+    validate_encoder_size(1080, 1920)  # 竖屏形象，曾被硬编码的 level 3.1 拒绝
+    validate_encoder_size(1280, 720)
+
+
+@pytest.mark.parametrize("width,height", [(1081, 1920), (1080, 1921), (0, 720), (1280, -1)])
+def test_invalid_sizes_are_rejected(width, height):
+    with pytest.raises(RuntimeError):
+        validate_encoder_size(width, height)
