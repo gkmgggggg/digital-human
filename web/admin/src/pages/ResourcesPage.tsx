@@ -6,33 +6,60 @@ import {
   CheckCircle2,
   Eye,
   FileUp,
-  Image as ImageIcon,
   PauseCircle,
+  Pencil,
   PlayCircle,
-  Search,
   ShieldCheck,
   Trash2,
   UploadCloud,
   Video,
-  X,
 } from 'lucide-react'
 import { api, formatBytes, formatDate, type Page, type ResourceItem } from '@/api'
-import { Button, Card, EmptyState, ErrorState, Loading, PageHeader, Status } from '@/components/ui'
+import {
+  Button,
+  Card,
+  ConfirmDialog,
+  MediaPreview,
+  Modal,
+  PageHeader,
+  Pager,
+  QueryState,
+  SearchBox,
+  Status,
+} from '@/components/ui'
 
 type ResourceKind = 'avatar' | 'voice'
+type RenderBackend = 'musetalk' | 'flashhead'
+type BackendFilter = RenderBackend | 'all'
+
+const PAGE_SIZE = 12
+
+export const BACKEND_LABELS: Record<RenderBackend, string> = {
+  musetalk: 'MuseTalk',
+  flashhead: 'SoulX-FlashHead Lite',
+}
 
 export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
   const isVoice = kind === 'voice'
   const endpoint = isVoice ? '/voices' : '/avatars'
   const [search, setSearch] = useState('')
   const deferredSearch = useDeferredValue(search)
+  const [backendFilter, setBackendFilter] = useState<BackendFilter>('all')
+  const [page, setPage] = useState(1)
   const [showUpload, setShowUpload] = useState(false)
   const [previewItem, setPreviewItem] = useState<ResourceItem | null>(null)
+  const [editItem, setEditItem] = useState<ResourceItem | null>(null)
   const [deleteItem, setDeleteItem] = useState<ResourceItem | null>(null)
   const queryClient = useQueryClient()
   const resources = useQuery({
-    queryKey: ['resources', kind, deferredSearch],
-    queryFn: () => api<Page<ResourceItem>>(`${endpoint}?search=${encodeURIComponent(deferredSearch)}`),
+    queryKey: ['resources', kind, deferredSearch, backendFilter, page],
+    queryFn: () => {
+      const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) })
+      if (deferredSearch) params.set('search', deferredSearch)
+      if (!isVoice && backendFilter !== 'all') params.set('renderBackend', backendFilter)
+      return api<Page<ResourceItem>>(`${endpoint}?${params}`)
+    },
+    placeholderData: (previous) => previous,
     refetchInterval: (query) => query.state.data?.items.some((item) => item.processingStatus === 'processing') ? 2_000 : false,
   })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['resources', kind] })
@@ -52,6 +79,7 @@ export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
     },
   })
   const operationError = toggle.error ?? remove.error
+  const isFiltered = Boolean(deferredSearch) || backendFilter !== 'all'
 
   return <>
     <PageHeader
@@ -63,34 +91,59 @@ export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
       action={<Button onClick={() => setShowUpload(true)}><FileUp />创建{isVoice ? '音色' : '形象'}</Button>}
     />
     <Card className="toolbar">
-      <label className="search-box">
-        <Search aria-hidden />
-        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`搜索${isVoice ? '音色' : '形象'}名称或 ID`} />
-      </label>
+      <SearchBox
+        value={search}
+        placeholder={`搜索${isVoice ? '音色' : '形象'}名称或 ID`}
+        onChange={(next) => { setSearch(next); setPage(1) }}
+      />
+      {isVoice ? null : (
+        <select
+          aria-label="按渲染后端筛选"
+          value={backendFilter}
+          onChange={(event) => { setBackendFilter(event.target.value as BackendFilter); setPage(1) }}
+        >
+          <option value="all">全部渲染后端</option>
+          <option value="musetalk">{BACKEND_LABELS.musetalk}</option>
+          <option value="flashhead">{BACKEND_LABELS.flashhead}</option>
+        </select>
+      )}
       <div className="toolbar-note"><ShieldCheck />上传内容仅保存在私有资产目录</div>
     </Card>
     {operationError ? <div className="operation-error" role="alert">{operationError.message}</div> : null}
-    {resources.isPending
-      ? <Loading />
-      : resources.isError
-        ? <ErrorState error={resources.error} />
-        : resources.data.items.length === 0
-          ? <EmptyState title={`还没有${isVoice ? '音色' : '形象'}资源`} description="创建首个资源后，可在这里预览素材并管理启停状态。" />
-          : <div className="resource-grid">
-            {resources.data.items.map((item) => (
-              <ResourceCard
-                key={item.id}
-                item={item}
-                kind={kind}
-                isToggling={toggle.isPending && toggle.variables?.id === item.id}
-                onPreview={() => setPreviewItem(item)}
-                onToggle={() => toggle.mutate({ id: item.id, enabled: !item.enabled })}
-                onDelete={() => setDeleteItem(item)}
-              />
-            ))}
-          </div>}
+    <QueryState
+      query={resources}
+      empty={isFiltered
+        ? { title: '没有符合条件的资源', description: '换个关键词或渲染后端筛选条件再试一次。' }
+        : { title: `还没有${isVoice ? '音色' : '形象'}资源`, description: '创建首个资源后，可在这里预览素材并管理启停状态。' }}
+    >
+      {(data) => <>
+        <div className="resource-grid">
+          {data.items.map((item) => (
+            <ResourceCard
+              key={item.id}
+              item={item}
+              kind={kind}
+              isToggling={toggle.isPending && toggle.variables?.id === item.id}
+              onPreview={() => setPreviewItem(item)}
+              onEdit={() => setEditItem(item)}
+              onToggle={() => toggle.mutate({ id: item.id, enabled: !item.enabled })}
+              onDelete={() => setDeleteItem(item)}
+            />
+          ))}
+        </div>
+        <Pager page={data.page} pageSize={data.pageSize} total={data.total} onChange={setPage} />
+      </>}
+    </QueryState>
     {showUpload ? <UploadDialog kind={kind} endpoint={endpoint} onClose={() => setShowUpload(false)} /> : null}
     {previewItem ? <PreviewDialog item={previewItem} onClose={() => setPreviewItem(null)} /> : null}
+    {editItem ? (
+      <EditDialog
+        item={editItem}
+        kind={kind}
+        endpoint={endpoint}
+        onClose={() => setEditItem(null)}
+      />
+    ) : null}
     {deleteItem ? (
       <DeleteDialog
         item={deleteItem}
@@ -108,6 +161,7 @@ function ResourceCard({
   kind,
   isToggling,
   onPreview,
+  onEdit,
   onToggle,
   onDelete,
 }: {
@@ -115,6 +169,7 @@ function ResourceCard({
   kind: ResourceKind
   isToggling: boolean
   onPreview: () => void
+  onEdit: () => void
   onToggle: () => void
   onDelete: () => void
 }) {
@@ -135,7 +190,7 @@ function ResourceCard({
       <div className="resource-title"><div><h3>{item.name}</h3><code>{item.id}</code></div></div>
       <p>{item.description || '暂无资源说明'}</p>
       <div className="resource-meta"><Status value={item.processingStatus} /><span>{formatBytes(item.fileSize)}</span><span>{formatDate(item.createdAt)}</span></div>
-      {!isVoice && item.renderBackend ? <div className="backend-note">渲染后端 · <b>{item.renderBackend === 'flashhead' ? 'SoulX-FlashHead Lite' : 'MuseTalk'}</b></div> : null}
+      {!isVoice && item.renderBackend ? <div className="backend-note">渲染后端 · <b>{BACKEND_LABELS[item.renderBackend]}</b></div> : null}
       {item.processingStatus === 'processing'
         ? <div className="processing-note">正在生成形象特征与基础帧，完成后将自动变为可用。</div>
         : item.processingStatus === 'failed'
@@ -146,6 +201,7 @@ function ResourceCard({
       <div className="resource-actions">
         <Button variant="secondary" onClick={onPreview} disabled={!canPreview}><Eye />预览</Button>
         <div>
+          <Button variant="ghost" onClick={onEdit}><Pencil />编辑</Button>
           <Button variant="ghost" onClick={onToggle} disabled={isToggling}>
             {item.enabled ? <PauseCircle /> : <PlayCircle />}{isToggling ? '更新中…' : item.enabled ? '停用' : '启用'}
           </Button>
@@ -157,31 +213,24 @@ function ResourceCard({
 }
 
 function PreviewDialog({ item, onClose }: { item: ResourceItem; onClose: () => void }) {
-  useEscapeKey(onClose)
-  return <div className="dialog-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <section className="dialog preview-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
-      <div className="dialog-heading">
-        <div><p className="eyebrow">ASSET PREVIEW / V{item.version}</p><h2 id="preview-title">{item.name}</h2></div>
-        <button className="dialog-close" type="button" onClick={onClose} aria-label="关闭预览"><X /></button>
-      </div>
-      <div className="asset-viewer">
-        {item.previewUrl && item.mimeType?.startsWith('video/')
-          ? <video src={item.previewUrl} controls playsInline preload="metadata">当前浏览器无法播放该视频。</video>
-          : item.previewUrl && item.mimeType?.startsWith('image/')
-            ? <img src={item.previewUrl} alt={`${item.name}完整预览`} />
-            : item.previewUrl && item.mimeType?.startsWith('audio/')
-              ? <div className="audio-player"><AudioLines aria-hidden /><audio src={item.previewUrl} controls preload="metadata" /></div>
-              : <div className="asset-unavailable"><ImageIcon aria-hidden />该素材无法在浏览器中预览</div>}
-      </div>
-      <div className="preview-meta">
-        <span><b>文件</b>{item.fileName ?? '—'}</span>
-        <span><b>类型</b>{item.mimeType ?? '—'}</span>
-        <span><b>大小</b>{formatBytes(item.fileSize)}</span>
-        <span><b>状态</b>{item.enabled ? '已启用' : '已停用'}</span>
-        {item.renderBackend ? <span><b>渲染后端</b>{item.renderBackend === 'flashhead' ? 'SoulX-FlashHead Lite' : 'MuseTalk'}</span> : null}
-      </div>
-    </section>
-  </div>
+  return <Modal
+    className="preview-dialog"
+    eyebrow={`ASSET PREVIEW / V${item.version}`}
+    title={item.name}
+    closeLabel="关闭预览"
+    onClose={onClose}
+  >
+    <div className="asset-viewer">
+      <MediaPreview src={item.previewUrl} mimeType={item.mimeType} alt={`${item.name}完整预览`} />
+    </div>
+    <div className="preview-meta">
+      <span><b>文件</b>{item.fileName ?? '—'}</span>
+      <span><b>类型</b>{item.mimeType ?? '—'}</span>
+      <span><b>大小</b>{formatBytes(item.fileSize)}</span>
+      <span><b>状态</b>{item.enabled ? '已启用' : '已停用'}</span>
+      {item.renderBackend ? <span><b>渲染后端</b>{BACKEND_LABELS[item.renderBackend]}</span> : null}
+    </div>
+  </Modal>
 }
 
 function DeleteDialog({
@@ -197,23 +246,19 @@ function DeleteDialog({
   onClose: () => void
   onConfirm: () => void
 }) {
-  useEscapeKey(onClose)
-  return <div className="dialog-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <section className="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-description">
-      <div className="danger-mark"><Trash2 aria-hidden /></div>
-      <p className="eyebrow">DELETE AVATAR</p>
-      <h2 id="delete-title">删除“{item.name}”？</h2>
-      <p id="delete-description">删除后将立即从形象列表和预览入口隐藏。原始文件会按系统保留策略清理。</p>
-      {item.external ? <div className="processor-warning">内置兼容资源不能删除。</div> : null}
-      {error ? <div className="login-error" role="alert">{error.message}</div> : null}
-      <div className="dialog-actions">
-        <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
-        <Button type="button" variant="danger" onClick={onConfirm} disabled={isDeleting || item.external}>
-          {isDeleting ? '删除中…' : '确认删除'}
-        </Button>
-      </div>
-    </section>
-  </div>
+  return <ConfirmDialog
+    eyebrow={`DELETE ${item.kind.toUpperCase()}`}
+    title={`删除“${item.name}”？`}
+    description="删除后将立即从资源列表和预览入口隐藏。原始文件会按系统保留策略清理。"
+    icon={<Trash2 aria-hidden />}
+    confirmLabel="确认删除"
+    pendingLabel="删除中…"
+    blocker={item.external ? '内置兼容资源不能删除。' : undefined}
+    error={error}
+    isPending={isDeleting}
+    onClose={onClose}
+    onConfirm={onConfirm}
+  />
 }
 
 function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoint: string; onClose: () => void }) {
@@ -228,7 +273,6 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
       onClose()
     },
   })
-  useEscapeKey(onClose)
   useEffect(() => {
     if (!file) {
       setLocalPreviewUrl('')
@@ -245,51 +289,88 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
   }
   const isVoice = kind === 'voice'
 
-  return <div className="dialog-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <form className="dialog upload-dialog" onSubmit={submit} aria-labelledby="upload-title">
-      <div className="dialog-heading">
-        <div><p className="eyebrow">CREATE {kind.toUpperCase()}</p><h2 id="upload-title">创建{isVoice ? '授权音色' : '数字人形象'}</h2></div>
-        <button className="dialog-close" type="button" onClick={onClose} aria-label="关闭创建窗口"><X /></button>
+  return <Modal
+    className="upload-dialog"
+    eyebrow={`CREATE ${kind.toUpperCase()}`}
+    title={`创建${isVoice ? '授权音色' : '数字人形象'}`}
+    closeLabel="关闭创建窗口"
+    onClose={onClose}
+    onSubmit={submit}
+  >
+    <label>资源名称<input name="name" required maxLength={160} placeholder={isVoice ? '例如：沉稳男声' : '例如：展厅讲解员'} /></label>
+    <label>说明<textarea name="description" maxLength={2000} placeholder="记录素材用途、授权范围或拍摄版本" /></label>
+    {!isVoice ? <label>渲染后端<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
+      <option value="musetalk">MuseTalk（视频模板，稳定）</option>
+      <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
+    </select></label> : null}
+    {isVoice ? <label>参考文本<textarea name="referenceText" required maxLength={2000} /></label> : null}
+    <label className={`file-field ${file ? 'has-file' : ''}`}>
+      {file ? <CheckCircle2 aria-hidden /> : <UploadCloud aria-hidden />}
+      <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
+      {file ? <small>{formatBytes(file.size)} · 点击可重新选择</small> : <small>文件将安全上传至私有资产目录</small>}
+      <input name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : renderBackend === 'flashhead' ? '.png,.jpg,.jpeg' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
+    </label>
+    {!isVoice && file && localPreviewUrl ? (
+      <div className="upload-preview">
+        <MediaPreview
+          src={localPreviewUrl}
+          mimeType={file.type}
+          alt="待上传形象预览"
+          fallback={<span>该文件将在上传后按服务端识别的类型处理。</span>}
+        />
       </div>
-      <label>资源名称<input name="name" required maxLength={160} placeholder={isVoice ? '例如：沉稳男声' : '例如：展厅讲解员'} /></label>
-      <label>说明<textarea name="description" maxLength={2000} placeholder="记录素材用途、授权范围或拍摄版本" /></label>
-      {!isVoice ? <label>渲染后端<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
-        <option value="musetalk">MuseTalk（视频模板，稳定）</option>
-        <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
-      </select></label> : null}
-      {isVoice ? <label>参考文本<textarea name="referenceText" required maxLength={2000} /></label> : null}
-      <label className={`file-field ${file ? 'has-file' : ''}`}>
-        {file ? <CheckCircle2 aria-hidden /> : <UploadCloud aria-hidden />}
-        <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
-        {file ? <small>{formatBytes(file.size)} · 点击可重新选择</small> : <small>文件将安全上传至私有资产目录</small>}
-        <input name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : renderBackend === 'flashhead' ? '.png,.jpg,.jpeg' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
-      </label>
-      {!isVoice && file && localPreviewUrl ? (
-        <div className="upload-preview">
-          {file.type.startsWith('image/')
-            ? <img src={localPreviewUrl} alt="待上传形象预览" />
-            : file.type.startsWith('video/')
-              ? <video src={localPreviewUrl} controls playsInline preload="metadata" />
-              : <span>该文件将在上传后按服务端识别的类型处理。</span>}
-        </div>
-      ) : null}
-      {isVoice ? <label className="checkbox"><input name="authorized" type="checkbox" value="true" required />我确认已取得该声音的合法授权</label> : null}
-      {upload.isError ? <div className="login-error" role="alert">{upload.error.message}</div> : null}
-      <div className="creation-note"><ShieldCheck aria-hidden /><span><b>创建后自动提交到所选渲染服务</b><small>FlashHead 仅接受 PNG/JPG；页面会自动刷新处理状态。</small></span></div>
-      <div className="dialog-actions">
-        <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
-        <Button type="submit" disabled={upload.isPending}>{upload.isPending ? '安全上传中…' : '上传并创建'}</Button>
-      </div>
-    </form>
-  </div>
+    ) : null}
+    {isVoice ? <label className="checkbox"><input name="authorized" type="checkbox" value="true" required />我确认已取得该声音的合法授权</label> : null}
+    {upload.isError ? <div className="login-error" role="alert">{upload.error.message}</div> : null}
+    <div className="creation-note"><ShieldCheck aria-hidden /><span><b>创建后自动提交到所选渲染服务</b><small>FlashHead 仅接受 PNG/JPG；页面会自动刷新处理状态。</small></span></div>
+    <div className="dialog-actions">
+      <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
+      <Button type="submit" disabled={upload.isPending}>{upload.isPending ? '安全上传中…' : '上传并创建'}</Button>
+    </div>
+  </Modal>
 }
 
-function useEscapeKey(onEscape: () => void) {
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onEscape()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onEscape])
+function EditDialog({ item, kind, endpoint, onClose }: { item: ResourceItem; kind: ResourceKind; endpoint: string; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [name, setName] = useState(item.name)
+  const [description, setDescription] = useState(item.description)
+  const save = useMutation({
+    mutationFn: () =>
+      api<ResourceItem>(`${endpoint}/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: name.trim(), description: description.trim() }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['resources', kind] })
+      onClose()
+    },
+  })
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    save.mutate()
+  }
+  const isVoice = kind === 'voice'
+
+  return <Modal
+    className="upload-dialog"
+    eyebrow={`EDIT ${kind.toUpperCase()} / V${item.version}`}
+    title={`编辑${isVoice ? '音色' : '形象'}`}
+    closeLabel="关闭编辑窗口"
+    onClose={onClose}
+    onSubmit={submit}
+  >
+    <label>资源名称<input name="name" required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} /></label>
+    <label>说明<textarea name="description" maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+    <div className="preview-meta">
+      <span><b>资源 ID</b>{item.id}</span>
+      <span><b>文件</b>{item.fileName ?? '—'}</span>
+      {item.renderBackend ? <span><b>渲染后端</b>{BACKEND_LABELS[item.renderBackend]}</span> : null}
+    </div>
+    {item.renderBackend ? <div className="creation-note"><ShieldCheck aria-hidden /><span><b>渲染后端与素材不可修改</b><small>如需更换后端或参考素材，请重新创建形象以保留处理记录。</small></span></div> : null}
+    {save.isError ? <div className="login-error" role="alert">{save.error.message}</div> : null}
+    <div className="dialog-actions">
+      <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
+      <Button type="submit" disabled={save.isPending || name.trim().length === 0}>{save.isPending ? '保存中…' : '保存修改'}</Button>
+    </div>
+  </Modal>
 }

@@ -314,12 +314,15 @@ async def list_resources(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, alias="pageSize", ge=1, le=100),
     search: str = "",
+    render_backend: RenderBackend | None = Query(None, alias="renderBackend"),
     _principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     where = [Resource.kind == kind, Resource.deleted_at.is_(None)]
     if search:
         where.append(or_(Resource.name.contains(search), Resource.id.contains(search)))
+    if render_backend is not None:
+        where.append(Resource.render_backend == render_backend)
     total = await db.scalar(select(func.count()).select_from(Resource).where(*where))
     rows = (
         await db.scalars(
@@ -858,10 +861,13 @@ async def list_avatars(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, alias="pageSize", ge=1, le=100),
     search: str = "",
+    render_backend: RenderBackend | None = Query(None, alias="renderBackend"),
     principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await list_resources("avatar", page, page_size, search, principal, db)
+    return await list_resources(
+        "avatar", page, page_size, search, render_backend, principal, db
+    )
 
 
 @router.get("/voices")
@@ -872,7 +878,7 @@ async def list_voices(
     principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await list_resources("voice", page, page_size, search, principal, db)
+    return await list_resources("voice", page, page_size, search, None, principal, db)
 
 
 @router.get("/knowledge-bases")
@@ -883,7 +889,7 @@ async def list_knowledge_bases(
     principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await list_resources("knowledge", page, page_size, search, principal, db)
+    return await list_resources("knowledge", page, page_size, search, None, principal, db)
 
 
 @router.post("/avatars")

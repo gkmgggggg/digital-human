@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ResourcesPage from './ResourcesPage'
 
@@ -31,7 +31,14 @@ function renderPage() {
   return render(<QueryClientProvider client={client}><ResourcesPage kind="avatar" /></QueryClientProvider>)
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function jsonResponse(body: unknown) {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
 
 describe('avatar resources page', () => {
   it('previews video inside the admin console', async () => {
@@ -65,5 +72,49 @@ describe('avatar resources page', () => {
       expect.objectContaining({ method: 'DELETE' }),
     ))
     expect(await screen.findByText('还没有形象资源')).toBeVisible()
+  })
+
+  it('filters by render backend and resets to the first page', async () => {
+    const flashhead = { ...avatar, id: 'av_flash', name: '参考图形象', renderBackend: 'flashhead' }
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 25, items: [avatar] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 2, pageSize: 12, total: 25, items: [avatar] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [flashhead] }))
+    renderPage()
+
+    await screen.findByText('展厅讲解员')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/avatars?page=1&pageSize=12')
+    const pager = screen.getByRole('navigation', { name: '分页' })
+    expect(pager).toHaveTextContent('第 1–12 条 · 共 25 条')
+    expect(pager.querySelector('.pager-page')?.textContent).toBe('1/3')
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await waitFor(() => expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/avatars?page=2&pageSize=12'))
+
+    fireEvent.change(screen.getByLabelText('按渲染后端筛选'), { target: { value: 'flashhead' } })
+    await waitFor(() => expect(fetchMock.mock.calls[2][0]).toBe('/api/admin/avatars?page=1&pageSize=12&renderBackend=flashhead'))
+    expect(await screen.findByText('参考图形象')).toBeVisible()
+  })
+
+  it('edits the avatar name and description', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [avatar] }))
+      .mockResolvedValueOnce(jsonResponse({ ...avatar, name: '新名称' }))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [{ ...avatar, name: '新名称' }] }))
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    const nameInput = screen.getByLabelText('资源名称')
+    fireEvent.change(nameInput, { target: { value: '新名称' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/avatars/av_demo',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ name: '新名称', description: '正面半身素材' }),
+      }),
+    ))
+    expect(await screen.findByText('新名称')).toBeVisible()
   })
 })

@@ -112,8 +112,8 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 
 | 方法 | 路径 | 行为 |
 |---|---|---|
-| `GET` | `/avatars` | 分页查询未删除形象，可用 `search` 按名称或 ID 筛选 |
-| `POST` | `/avatars` | multipart 上传素材并创建形象；字段为 `name`、`description`、`file` |
+| `GET` | `/avatars` | 分页查询未删除形象；`page`/`pageSize` 分页，`search` 按名称或 ID 筛选，`renderBackend` 按 `musetalk` / `flashhead` 检索 |
+| `POST` | `/avatars` | multipart 上传素材并创建形象；字段为 `name`、`description`、`renderBackend`、`file` |
 | `PATCH` | `/avatars/{resource_id}` | 修改 `name`、`description` 或 `enabled`；默认形象不可停用 |
 | `DELETE` | `/avatars/{resource_id}` | 软删除非内置、非默认形象，并立即从列表及预览端点隐藏 |
 | `GET` | `/assets/{resource_id}/content` | 以原 MIME 类型鉴权返回图片或视频，用于后台内预览 |
