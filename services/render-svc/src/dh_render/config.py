@@ -23,18 +23,29 @@ class Settings:
     queue_size: int
     bitrate: int
     port: int
+    backend: str = "musetalk"
     avatar_max_mb: int = 500
     avatar_prepare_timeout_s: int = 3600
+    flashhead_ckpt_dir: str = "models/SoulX-FlashHead-1_3B"
+    flashhead_wav2vec_dir: str = "models/wav2vec2-base-960h"
+    flashhead_model_type: str = "lite"
+    flashhead_seed: int = 9999
+    flashhead_use_face_crop: bool = False
 
     def __post_init__(self) -> None:
         if self.sample_rate % self.fps:
             raise ValueError("DH_RENDER_SAMPLE_RATE must be divisible by DH_RENDER_FPS")
-        if 50 % self.fps:
+        if self.backend not in {"musetalk", "flashhead"}:
+            raise ValueError("DH_RENDER_BACKEND must be musetalk or flashhead")
+        if self.backend == "musetalk" and 50 % self.fps:
             raise ValueError("DH_RENDER_FPS must divide the 50 Hz MuseTalk audio cadence")
+        if self.backend == "flashhead" and self.max_concurrency != 1:
+            raise ValueError("FlashHead adapter currently requires DH_RENDER_MAX_CONCURRENCY=1")
 
     @classmethod
     def from_env(cls) -> Settings:
         return cls(
+            backend=os.getenv("DH_RENDER_BACKEND", "musetalk").lower(),
             runtime_root=os.getenv("DH_RENDER_RUNTIME_ROOT", "/runtime"),
             default_avatar_id=os.getenv("DH_RENDER_DEFAULT_AVATAR_ID", "musetalk_avatar1"),
             sample_rate=_positive_int("DH_RENDER_SAMPLE_RATE", 24000),
@@ -49,4 +60,16 @@ class Settings:
             avatar_prepare_timeout_s=_positive_int(
                 "DH_RENDER_AVATAR_PREPARE_TIMEOUT_S", 3600
             ),
+            flashhead_ckpt_dir=os.getenv(
+                "DH_RENDER_FLASHHEAD_CKPT_DIR", "models/SoulX-FlashHead-1_3B"
+            ),
+            flashhead_wav2vec_dir=os.getenv(
+                "DH_RENDER_FLASHHEAD_WAV2VEC_DIR", "models/wav2vec2-base-960h"
+            ),
+            flashhead_model_type=os.getenv("DH_RENDER_FLASHHEAD_MODEL_TYPE", "lite"),
+            flashhead_seed=int(os.getenv("DH_RENDER_FLASHHEAD_SEED", "9999")),
+            flashhead_use_face_crop=os.getenv(
+                "DH_RENDER_FLASHHEAD_USE_FACE_CROP", "false"
+            ).lower()
+            in {"1", "true", "yes"},
         )

@@ -29,7 +29,8 @@ flowchart LR
         PROFILE["默认资源与人设快照解析"]
         AVATAR_JOB["形象预处理 worker"]
     end
-    RENDER["render-svc<br/>MuseTalk 预处理与渲染"]
+    RENDER["MuseTalk render<br/>:19004"]
+    FLASH["FlashHead render<br/>:19005"]
 
     O --> STATIC
     O -- "Cookie + CSRF" --> API
@@ -41,11 +42,16 @@ flowchart LR
     PROFILE --> DB
     API --> FS[(本地资产目录)]
     API --> AVATAR_JOB
-    AVATAR_JOB -- "流式源素材" --> RENDER
+    AVATAR_JOB -- "MuseTalk 素材" --> RENDER
+    AVATAR_JOB -- "FlashHead 参考图" --> FLASH
 ```
 
 Admin API 和对话 API 同源部署。生产由 FastAPI 托管 `web/admin/dist`；开发时 Admin
 使用独立 Vite 端口 `5274`，将 `/api` 代理到 app。
+
+形象资源保存 `render_backend`。形象处理 worker 与新会话都使用该字段选择独立 render
+endpoint；会话启动后使用快照值，不跟随后台修改。两个 render 实例共享协议但不共享 Python
+环境、模型状态、并发信号量或故障域，详见 [ADR-0006](decisions/0006-isolated-render-backends.md)。
 
 ## 持久化模型
 
@@ -87,8 +93,9 @@ ready <-> disabled
 any active state -> soft deleted -> retention cleanup
 ```
 
-形象上传后由 app 的单 worker 异步流式提交给 render-svc；render-svc 调用 LiveTalking
-MuseTalk v1.5 预处理脚本，完整生成形象目录后回写 `ready`，失败则回写稳定错误码和原因。
+形象上传后由 app 的单 worker 根据 `render_backend` 异步流式提交给对应 render 实例。
+MuseTalk 生成 v1.5 特征、遮罩和基础帧；FlashHead 原子保存参考图与 manifest。对应产物完整
+后回写 `ready`，失败则回写稳定错误码和原因。
 音色注册和知识库索引尚未接入，仍保持 `blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且
 `ready` 的资源可设为默认值。默认绑定资源在更换绑定前不可停用或删除；形象图片和视频通过
 鉴权资产端点在 Admin 内预览。

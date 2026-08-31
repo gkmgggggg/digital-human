@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -17,18 +18,37 @@ REQUIRED_AVATAR_PATHS = (
 )
 
 
-def is_prepared_avatar(path: Path) -> bool:
+def is_prepared_musetalk_avatar(path: Path) -> bool:
     return path.is_dir() and all((path / name).exists() for name in REQUIRED_AVATAR_PATHS)
 
 
+def is_prepared_flashhead_avatar(path: Path) -> bool:
+    if not path.is_dir() or not (path / "avatar.json").is_file():
+        return False
+    return any((path / f"source{suffix}").is_file() for suffix in (".png", ".jpg", ".jpeg"))
+
+
+def is_prepared_avatar(path: Path, backend: str = "musetalk") -> bool:
+    if backend == "flashhead":
+        return is_prepared_flashhead_avatar(path)
+    return is_prepared_musetalk_avatar(path)
+
+
 async def prepare_avatar(settings: Settings, avatar_id: str, source: Path) -> None:
+    if settings.backend == "flashhead":
+        await prepare_flashhead_avatar(settings, avatar_id, source)
+        return
+    await prepare_musetalk_avatar(settings, avatar_id, source)
+
+
+async def prepare_musetalk_avatar(settings: Settings, avatar_id: str, source: Path) -> None:
     root = Path(settings.runtime_root).resolve()
     script = root / "avatars" / "musetalk" / "genavatar.py"
     avatars_root = root / "data" / "avatars"
     target = avatars_root / avatar_id
     if not script.is_file():
         raise RuntimeError(f"MuseTalk avatar processor does not exist: {script}")
-    if is_prepared_avatar(target):
+    if is_prepared_musetalk_avatar(target):
         return
     if target.exists():
         await asyncio.to_thread(shutil.rmtree, target)
@@ -39,7 +59,7 @@ async def prepare_avatar(settings: Settings, avatar_id: str, source: Path) -> No
         python_paths.append(existing_python_path)
     process_env["PYTHONPATH"] = os.pathsep.join(python_paths)
 
-    prepared_source = source
+    prepared_source = source.parent if source.suffix.lower() in {".png", ".jpg", ".jpeg"} else source
     if source.is_file() and source.suffix.lower() == ".webm":
         prepared_source = source.with_suffix(".mp4")
         conversion = await asyncio.create_subprocess_exec(
@@ -100,7 +120,36 @@ async def prepare_avatar(settings: Settings, avatar_id: str, source: Path) -> No
         raise RuntimeError("MuseTalk avatar preprocessing timed out") from None
 
     output = stdout.decode("utf-8", errors="replace").strip()
-    if process.returncode != 0 or not is_prepared_avatar(target):
+    if process.returncode != 0 or not is_prepared_musetalk_avatar(target):
         await asyncio.to_thread(shutil.rmtree, target, True)
         detail = output[-2000:] if output else f"processor exited with code {process.returncode}"
         raise RuntimeError(detail)
+
+
+async def prepare_flashhead_avatar(
+    settings: Settings, avatar_id: str, source: Path
+) -> None:
+    if not source.is_file() or source.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+        raise RuntimeError("FlashHead avatar source must be a PNG or JPG image")
+    root = Path(settings.runtime_root).resolve()
+    avatars_root = root / "data" / "avatars"
+    target = avatars_root / avatar_id
+    if is_prepared_flashhead_avatar(target):
+        return
+    staging = avatars_root / f".{avatar_id}.preparing"
+    await asyncio.to_thread(shutil.rmtree, staging, True)
+    await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=False)
+    try:
+        destination = staging / f"source{source.suffix.lower()}"
+        await asyncio.to_thread(shutil.copy2, source, destination)
+        manifest = json.dumps(
+            {"avatarId": avatar_id, "backend": "flashhead", "source": destination.name},
+            ensure_ascii=False,
+        )
+        await asyncio.to_thread((staging / "avatar.json").write_text, manifest, "utf-8")
+        if target.exists():
+            await asyncio.to_thread(shutil.rmtree, target)
+        await asyncio.to_thread(staging.replace, target)
+    except BaseException:
+        await asyncio.to_thread(shutil.rmtree, staging, True)
+        raise

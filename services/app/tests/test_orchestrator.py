@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from dh_app.clients import ASREvent, RenderFrame, RenderSpeechEnded
+from dh_app.clients import ASREvent, RenderClientRouter, RenderFrame, RenderSpeechEnded
 from dh_app.config import Settings
 from dh_app.media.framing import FrameType
 from dh_app.pipeline.fsm import State
@@ -241,6 +241,22 @@ async def test_multiple_segments_share_one_render_stream_and_keep_order():
     assert audio_pts == [0, 10_000, 20_000]  # type: ignore[union-attr]
     stop = next(message for message in control.messages if message["type"] == "speak.stop")
     assert stop["finalPtsUs"] == 30_000
+    await orchestrator.close_session(session)
+
+
+async def test_session_routes_to_avatar_render_backend():
+    musetalk = FakeRender()
+    flashhead = FakeRender()
+    orchestrator = make_orchestrator(
+        render=RenderClientRouter({"musetalk": musetalk, "flashhead": flashhead})
+    )
+    session, _control = make_session()
+    session.render_backend = "flashhead"
+
+    await orchestrator.start_session(session)
+
+    assert musetalk.calls == 0
+    assert flashhead.calls == 1
     await orchestrator.close_session(session)
 
 

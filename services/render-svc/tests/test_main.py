@@ -102,6 +102,14 @@ def test_health() -> None:
         assert health.json()["backend"] == "musetalk-nvenc"
 
 
+def test_flashhead_instance_advertises_its_backend() -> None:
+    config = settings()
+    object.__setattr__(config, "backend", "flashhead")
+    app = create_app(config, backend_factory=FakeBackend)
+    with TestClient(app) as client:
+        assert client.get("/health").json()["backend"] == "flashhead-nvenc"
+
+
 def test_websocket_stream_persists_across_idle_and_speech() -> None:
     app = create_app(settings(), backend_factory=FakeBackend)
     with TestClient(app) as client:

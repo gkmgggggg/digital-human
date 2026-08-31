@@ -4,7 +4,7 @@
 > 最后复核：2026-08-28
 > 协议权威来源：`shared/schemas/`
 
-> 定稿决策：**精简 4 服务** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信** ｜ **app 内置 Admin 控制面**
+> 定稿决策：**4 类自研服务，render 可多实例** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信** ｜ **app 内置 Admin 控制面**
 >
 > 传输决策与边界见 [ADR-0002](decisions/0002-webrtc-datachannel-media.md)。
 
@@ -28,7 +28,7 @@
 | 校验 | Pydantic v2 | — |
 | 可观测 | OpenTelemetry → VictoriaTraces | — |
 
-## 二、服务拆分（4 服务）
+## 二、服务拆分（4 类自研服务）
 
 ```mermaid
 flowchart LR
@@ -50,8 +50,10 @@ flowchart LR
     LLM -- "SSE token 流" --> A
     A -- "HTTP<br/>分句文本" --> TTS[tts-svc]
     TTS -- "chunked<br/>PCM 块" --> A
-    A -- "WebSocket binary<br/>PCM" --> R[render-svc]
-    R -- "WebSocket binary<br/>H.264 NAL" --> A
+    A -- "按形象路由<br/>PCM WebSocket" --> R1[MuseTalk render :19004]
+    A -- "按形象路由<br/>PCM WebSocket" --> R2[FlashHead render :19005]
+    R1 -- "H.264 NAL" --> A
+    R2 -- "H.264 NAL" --> A
     A <--> Q[(Qdrant)]
     A5 --> DB[(SQLite)]
     A5 --> FS[(本地资产目录)]
@@ -62,10 +64,12 @@ flowchart LR
 | **app** | gateway + orchestrator + 媒体转发 + Admin；RAG 待接入 | 自建（CPU 镜像） | — | 仅未来 embedding/rerank 可能需要 GPU |
 | **asr-svc** | 协议网关 + FunASR 2-pass Runtime + FSMN VAD | 自建镜像（官方依赖） | — | CPU |
 | **tts-svc** | CosyVoice 2 | 自建 | 12.1 | gpu0 |
-| **render-svc** | MuseTalk + NVENC 编码 | 自建 | **12.1** | gpu0 |
+| **MuseTalk render** | MuseTalk + NVENC 编码 | 独立 Python 环境 | **12.1** | gpu0，容量待实测 |
+| **FlashHead render** | SoulX-FlashHead Lite + Wav2Vec + NVENC | 独立 Python 环境 | **12.8** | gpu0，容量待实测 |
 | *vLLM* | Qwen3-14B-AWQ | **现成镜像** | 13.0 | gpu1 |
 
-> vLLM 用官方镜像，不算自研服务，故为「4 服务」。
+> vLLM 用官方镜像，不算自研服务。MuseTalk 与 FlashHead 是同一 render 协议服务类型的两个
+> 独立实例，因此仍为 4 类自研服务，但启用双后端时进程数增加 1。
 
 ## 三、⚠️ 关键设计：全链路只传压缩后的 H.264
 
@@ -189,7 +193,8 @@ Admin 与实时 API 共享 app 的进程和生命周期，但不共享媒体队�
 
 `services/{asr,tts,render}-svc/` 均已实现本仓库协议对应的服务入口、流式处理、取消路径和
 自动化测试。ASR、TTS 已提供容器部署配置；render-svc 当前复用服务器上既有的 MuseTalk
-Python 运行时、权重和预处理形象，尚未形成自包含的 GPU 容器。各服务的真实模型性能与
+或 SoulX-FlashHead Python 运行时，并通过 `DH_RENDER_BACKEND` 启动成两个独立实例，尚未形成
+自包含的 GPU 容器。各服务的真实模型性能与
 端到端指标仍须按目标环境验收，不能用协议层自动化测试代替。
 
 ## 五、前端结构（pnpm monorepo）

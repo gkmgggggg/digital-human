@@ -128,9 +128,10 @@ app 在 Admin 形象上传后异步调用。请求体是原始图片或视频字
 POST /v1/avatars/av_4a11c07335ce/prepare?extension=.mp4
 ```
 
-render-svc 将源文件流式写入运行时临时目录，调用 LiveTalking MuseTalk v1.5 预处理器生成
-`full_imgs/`、`mask/`、`coords.pkl`、`mask_coords.pkl` 和 `latents.pt`。只有上述产物完整存在时
-才返回成功：
+app 根据形象的 `renderBackend` 将源文件发送到对应的独立 render 实例。MuseTalk 实例调用
+LiveTalking MuseTalk v1.5 预处理器，生成 `full_imgs/`、`mask/`、`coords.pkl`、
+`mask_coords.pkl` 和 `latents.pt`；FlashHead 实例只接受 PNG/JPG 参考图并生成原子化形象目录
+与 manifest。只有对应后端的产物完整存在时才返回成功：
 
 ```json
 {"avatarId":"av_4a11c07335ce","status":"ready"}
@@ -147,7 +148,7 @@ render-svc 将源文件流式写入运行时临时目录，调用 LiveTalking Mu
 avatar_id=<avatar-id>&session_id=<session-id>&sample_rate=24000&format=s16le
 ```
 
-连接生命周期与业务会话一致。render-svc 创建 MuseTalk session 和 H.264 编码器后先发送：
+连接生命周期与业务会话一致。被选中的 render 实例创建模型 session 和 H.264 编码器后先发送：
 
 ```json
 {"type":"session.ready"}

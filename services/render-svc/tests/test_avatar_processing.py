@@ -4,7 +4,11 @@ import os
 import sys
 from pathlib import Path
 
-from dh_render.avatar_processing import REQUIRED_AVATAR_PATHS, prepare_avatar
+from dh_render.avatar_processing import (
+    REQUIRED_AVATAR_PATHS,
+    is_prepared_flashhead_avatar,
+    prepare_avatar,
+)
 from dh_render.config import Settings
 
 
@@ -84,3 +88,17 @@ async def test_prepared_avatar_is_idempotent(tmp_path, monkeypatch) -> None:
     await prepare_avatar(settings(tmp_path), "av_ready", tmp_path / "source.mp4")
 
     assert called is False
+
+
+async def test_flashhead_preparer_stores_reference_image_atomically(tmp_path) -> None:
+    source = tmp_path / "portrait.jpg"
+    source.write_bytes(b"image")
+    config = settings(tmp_path)
+    object.__setattr__(config, "backend", "flashhead")
+
+    await prepare_avatar(config, "av_flash", source)
+
+    target = tmp_path / "data" / "avatars" / "av_flash"
+    assert is_prepared_flashhead_avatar(target)
+    assert (target / "source.jpg").read_bytes() == b"image"
+    assert '"backend": "flashhead"' in (target / "avatar.json").read_text("utf-8")

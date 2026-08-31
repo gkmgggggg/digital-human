@@ -16,6 +16,7 @@ ADR 用于记录影响多个模块、长期维护成本较高或难以逆转的�
 - [ADR-0003：按完整发言维持连续渲染与播放时间线](0003-continuous-utterance-media.md)
 - [ADR-0004：会话级持续生成数字人视频](0004-session-continuous-avatar-video.md)
 - [ADR-0005：Admin 控制面保留在 app 并使用单节点持久化](0005-admin-control-plane-in-app.md)
+- [ADR-0006：渲染模型使用独立进程并由 app 按形象路由](0006-isolated-render-backends.md)
 
 ## 新建方式
 

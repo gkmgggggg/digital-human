@@ -1,5 +1,5 @@
 [Unit]
-Description=Digital Human native MuseTalk render service
+Description=Digital Human MuseTalk render service
 Wants=network-online.target
 After=network-online.target
 

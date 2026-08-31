@@ -34,7 +34,18 @@ class Settings(BaseSettings):
     rag_endpoint: str = "http://127.0.0.1:19002"
     tts_endpoint: str = "http://127.0.0.1:19003"
     render_endpoint: str = "http://127.0.0.1:19004"
+    flashhead_render_endpoint: str = "http://127.0.0.1:19005"
     downstream_timeout_s: float = 30.0
+
+    def render_endpoint_for(self, backend: str) -> str:
+        endpoints = {
+            "musetalk": self.render_endpoint,
+            "flashhead": self.flashhead_render_endpoint,
+        }
+        try:
+            return endpoints[backend]
+        except KeyError as exc:
+            raise ValueError(f"unsupported render backend: {backend}") from exc
 
     # ── 音频参数 ──
     mic_sample_rate: int = 16000  # 上行采样率，ASR 要求

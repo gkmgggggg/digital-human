@@ -1,6 +1,7 @@
 # render-svc
 
-原生 MuseTalk 流式渲染与 NVENC H.264 编码服务。服务实现仓库定义的
+MuseTalk 与 SoulX-FlashHead Lite 共用的流式渲染协议服务。每个进程通过
+`DH_RENDER_BACKEND=musetalk|flashhead` 只加载一种模型，并实现仓库定义的
 `WS /v1/render/stream` 和 `POST /v1/abort`，不启动 LiveTalking HTTP/WebRTC 服务；浏览器 WebRTC
 由 `services/app` 终结。
 
@@ -11,18 +12,23 @@
 - 默认形象：`data/avatars/musetalk_avatar1`
 - GPU：物理 GPU 0
 
-服务通过 `DH_RENDER_RUNTIME_ROOT` 动态加载其中的 MuseTalk 推理模块，但只暴露本仓库
-协议的 `19004` 端口，不调用 `8010`、WebRTC、LLM、ASR 或 TTS。
+FlashHead 实例使用独立 SoulX-FlashHead Python 运行时、CUDA 12.8/PyTorch 2.7.1 环境和
+`19005` 端口。官方 Gradio 示例先读取完整音频文件；本适配器不使用其 MP4 分段流程，而是把
+24kHz PCM 增量聚合为模型的 24 帧 chunk，维护 8 秒 Wav2Vec 上下文并逐帧送入同一 NVENC
+编码时间线。当前适配器因上游 pipeline 在对象上持有 motion state，限制每进程一条活动会话；
+扩容使用更多独立进程。
 
-`POST /v1/avatars/{avatar_id}/prepare?extension=.mp4` 接收 app 流式提交的形象源素材，调用
-运行时中的 `avatars/musetalk/genavatar.py` 生成 MuseTalk v1.5 预处理产物。处理完成的目录会
-被动态发现并在新会话首次使用时懒加载，不需要重启 render-svc。WEBM 会先通过 `ffmpeg`
-转换为 25fps H.264 MP4。
+服务通过 `DH_RENDER_RUNTIME_ROOT` 动态加载所选模型运行时。MuseTalk 实例使用 `19004`，
+FlashHead 实例使用 `19005`；两者都不承载 WebRTC、LLM、ASR 或 TTS。
+
+`POST /v1/avatars/{avatar_id}/prepare` 接收 app 流式提交的形象源素材。MuseTalk 调用
+`avatars/musetalk/genavatar.py` 生成 v1.5 预处理产物；FlashHead 接受 PNG/JPG 并原子写入参考图
+与 manifest。处理完成的目录会被动态发现，不需要重启实例。
 
 每个浏览器会话使用一条全双工 render WebSocket。服务以固定帧率持续返回 H.264：静默、
-聆听和思考阶段直接读取预处理形象帧，不执行口型推理；收到 TTS PCM 后在同一时间线切换为
-MuseTalk 结果，并返回与视频 PTS 对齐的 PCM。MuseTalk session、特征上下文和 NVENC 编码器
-在会话内只创建一次；打断只清空当前语音并强制下一帧为 IDR，不关闭连接。
+聆听和思考阶段输出待机帧；收到 TTS PCM 后在同一时间线切换为所选模型结果，并返回与视频
+PTS 对齐的 PCM。模型 session、特征上下文和 NVENC 编码器在会话内只创建一次；打断清空当前
+语音、提升推理 epoch 并强制下一帧为 IDR，不关闭连接。
 
 ## 开发验证
 
@@ -37,6 +43,7 @@ uv run ruff check .
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
 PYTHONPATH=/home/yj/projects/digital-human/services/render-svc/src \
+DH_RENDER_BACKEND=musetalk \
 DH_RENDER_RUNTIME_ROOT=/home/yj/projects/LiveTalking \
 DH_RENDER_DEFAULT_AVATAR_ID=musetalk_avatar1 \
 DH_RENDER_AVATAR_MAX_MB=500 \
@@ -44,10 +51,16 @@ DH_RENDER_AVATAR_PREPARE_TIMEOUT_S=3600 \
 /home/yj/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.main
 ```
 
+FlashHead 使用 `deploy/systemd/flashhead-render.env.example` 和
+`deploy/systemd/dh-flashhead-render.service`。启动前需在其独立环境安装官方依赖和 `av`、
+`scipy`，下载 Lite 与 Wav2Vec 权重，并准备至少一个 PNG/JPG 默认形象。真实 GPU 首帧、显存、
+持续帧率和打断延迟尚未验收。
+
 健康检查：
 
 ```bash
 curl --fail http://127.0.0.1:19004/health
+curl --fail http://127.0.0.1:19005/health
 ```
 
 下载依赖或模型时设置：

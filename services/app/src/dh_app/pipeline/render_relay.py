@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ..clients import RenderClient, RenderFrame, RenderSessionStream, RenderSpeechEnded
+from ..clients import RenderClientRouter, RenderFrame, RenderSessionStream, RenderSpeechEnded
 from ..clients.common import ServiceError
 from ..config import Settings
 from ..media.framing import FrameType
@@ -16,8 +16,8 @@ log = logging.getLogger(__name__)
 
 
 class RenderRelay:
-    def __init__(self, client: RenderClient, *, config: Settings) -> None:
-        self.client = client
+    def __init__(self, clients: RenderClientRouter, *, config: Settings) -> None:
+        self.clients = clients
         self.config = config
 
     async def start(self, session: Session, runtime: RenderRuntime) -> None:
@@ -25,7 +25,8 @@ class RenderRelay:
             return
         if session.media is None or not session.media.is_open:
             raise ServiceError("render", "media channel is not connected", retryable=False)
-        stream = await self.client.open_session(
+        client = self.clients.for_backend(session.render_backend)
+        stream = await client.open_session(
             avatar_id=session.avatar_id,
             session_id=session.id,
             sample_rate=self.config.tts_sample_rate,

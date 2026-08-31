@@ -667,7 +667,9 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 
 ## 10. render 内部接口
 
-默认基址：`DH_RENDER_ENDPOINT=http://127.0.0.1:19004`
+MuseTalk 默认基址为 `DH_RENDER_ENDPOINT=http://127.0.0.1:19004`；FlashHead 默认基址为
+`DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005`。app 使用形象资源的
+`renderBackend` 选择实例，两者实现相同接口。
 
 ### 10.1 `WS /v1/render/stream`
 
@@ -680,7 +682,7 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 | `sample_rate` | integer | 默认 24000 |
 | `format` | string | `s16le` |
 
-连接与浏览器会话同生命周期。render-svc 完成 MuseTalk session 和编码器初始化后先发送
+连接与浏览器会话同生命周期。render 实例完成所选模型 session 和编码器初始化后先发送
 `{"type":"session.ready"}`，随后固定帧率输出静默基础视频。发言使用 `speech.start`、二进制
 s16le PCM 和 `speech.end`；多个 TTS 分句按序写入同一发言，消息边界没有 PCM 业务含义。
 

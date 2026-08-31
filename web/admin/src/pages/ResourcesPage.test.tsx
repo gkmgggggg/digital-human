@@ -20,6 +20,7 @@ const avatar = {
   checksum: 'checksum',
   referenceText: null,
   authorized: false,
+  renderBackend: 'musetalk',
   previewUrl: '/api/admin/assets/av_demo/content',
   createdAt: '2026-08-28T08:00:00Z',
   updatedAt: '2026-08-28T08:00:00Z',

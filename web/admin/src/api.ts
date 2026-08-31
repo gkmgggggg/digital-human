@@ -27,6 +27,7 @@ export interface ResourceItem {
   checksum: string | null
   referenceText: string | null
   authorized: boolean
+  renderBackend: 'musetalk' | 'flashhead' | null
   previewUrl: string | null
   createdAt: string
   updatedAt: string
@@ -36,6 +37,7 @@ export interface Conversation {
   id: string
   state: string
   avatarId: string
+  renderBackend: string
   voiceId: string
   kbId: string
   personaVersion: number | null

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
@@ -227,6 +227,30 @@ class RenderClient:
         await asyncio.gather(*(stream.close() for stream in sessions), return_exceptions=True)
         if self._owns_client:
             await self._client.aclose()
+
+
+class RenderClientRouter:
+    """Select one isolated render service for the session's avatar backend."""
+
+    def __init__(self, clients: Mapping[str, Any]) -> None:
+        if "musetalk" not in clients:
+            raise ValueError("musetalk render client is required")
+        self._clients = dict(clients)
+
+    def for_backend(self, backend: str) -> Any:
+        try:
+            return self._clients[backend]
+        except KeyError as exc:
+            raise ServiceError(
+                "render", f"render backend is not configured: {backend}", retryable=False
+            ) from exc
+
+    async def close(self) -> None:
+        unique_clients = {id(client): client for client in self._clients.values()}
+        await asyncio.gather(
+            *(client.close() for client in unique_clients.values()),
+            return_exceptions=True,
+        )
 
 
 def _websocket_endpoint(base: str, path: str) -> str:

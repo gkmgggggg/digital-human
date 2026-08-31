@@ -50,6 +50,7 @@ from ..session import registry
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 ResourceKind = Literal["avatar", "voice", "knowledge"]
+RenderBackend = Literal["musetalk", "flashhead"]
 ALLOWED_UPLOADS = {
     "avatar": {".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg"},
     "voice": {".wav", ".flac", ".mp3", ".m4a"},
@@ -119,6 +120,7 @@ def _resource(row: Resource) -> dict:
         "checksum": row.checksum,
         "referenceText": row.reference_text,
         "authorized": row.authorized,
+        "renderBackend": row.render_backend if row.kind == "avatar" else None,
         "previewUrl": f"/api/admin/assets/{row.id}/content" if row.file_path else None,
         "createdAt": _iso(row.created_at),
         "updatedAt": _iso(row.updated_at),
@@ -222,7 +224,11 @@ async def services(_principal: AdminPrincipal = Depends(require_admin)):
         _probe("ASR", f"{settings.asr_endpoint.rstrip('/')}/health"),
         _probe("LLM", f"{settings.llm_endpoint.rstrip('/')}/models"),
         _probe("TTS", f"{settings.tts_endpoint.rstrip('/')}/health"),
-        _probe("Render", f"{settings.render_endpoint.rstrip('/')}/health"),
+        _probe("Render · MuseTalk", f"{settings.render_endpoint.rstrip('/')}/health"),
+        _probe(
+            "Render · FlashHead",
+            f"{settings.flashhead_render_endpoint.rstrip('/')}/health",
+        ),
         _probe("RAG", f"{settings.rag_endpoint.rstrip('/')}/health"),
     )
     result = {
@@ -341,11 +347,16 @@ async def upload_resource(
     description: Annotated[str, Form(max_length=2000)] = "",
     reference_text: Annotated[str, Form(alias="referenceText", max_length=2000)] = "",
     authorized: Annotated[bool, Form()] = False,
+    render_backend: Annotated[RenderBackend, Form(alias="renderBackend")] = "musetalk",
     principal: AdminPrincipal = Depends(require_csrf),
     db: AsyncSession = Depends(get_db),
 ):
     if kind == "voice" and not authorized:
         raise HTTPException(status_code=422, detail="必须确认音色授权")
+    if kind == "avatar" and render_backend == "flashhead":
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".png", ".jpg", ".jpeg"}:
+            raise HTTPException(status_code=422, detail="FlashHead 形象必须使用 PNG 或 JPG 参考图")
     resource_id = f"{'av' if kind == 'avatar' else 'vo'}_{uuid.uuid4().hex[:12]}"
     stored = await _store_upload(file, resource_id, kind)
     is_avatar = kind == "avatar"
@@ -358,6 +369,7 @@ async def upload_resource(
         processing_code=None if is_avatar else "PROCESSOR_NOT_CONFIGURED",
         reference_text=reference_text or None,
         authorized=authorized,
+        render_backend=render_backend if is_avatar else "musetalk",
         **stored,
     )
     db.add(row)
@@ -369,7 +381,7 @@ async def upload_resource(
                 resource_id=resource_id,
                 kind="avatar",
                 status="pending",
-                message="形象已上传，等待 MuseTalk 预处理。",
+                message=f"形象已上传，等待 {render_backend} 预处理。",
             )
         )
     await _audit(db, principal, request, "resource.create", kind, resource_id)
@@ -732,6 +744,7 @@ def _conversation(row: ConversationRecord) -> dict:
         "id": row.id,
         "state": row.state,
         "avatarId": row.avatar_id,
+        "renderBackend": row.render_backend,
         "voiceId": row.voice_id,
         "kbId": row.kb_id,
         "personaVersion": row.persona_version,
@@ -879,11 +892,12 @@ async def create_avatar_alias(
     name: Annotated[str, Form(min_length=1, max_length=160)],
     file: Annotated[UploadFile, File()],
     description: Annotated[str, Form(max_length=2000)] = "",
+    render_backend: Annotated[RenderBackend, Form(alias="renderBackend")] = "musetalk",
     principal: AdminPrincipal = Depends(require_csrf),
     db: AsyncSession = Depends(get_db),
 ):
     return await upload_resource(
-        "avatar", request, name, file, description, "", False, principal, db
+        "avatar", request, name, file, description, "", False, render_backend, principal, db
     )
 
 
@@ -906,6 +920,7 @@ async def create_voice_alias(
         description,
         reference_text,
         authorized,
+        "musetalk",
         principal,
         db,
     )

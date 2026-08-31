@@ -135,6 +135,7 @@ function ResourceCard({
       <div className="resource-title"><div><h3>{item.name}</h3><code>{item.id}</code></div></div>
       <p>{item.description || '暂无资源说明'}</p>
       <div className="resource-meta"><Status value={item.processingStatus} /><span>{formatBytes(item.fileSize)}</span><span>{formatDate(item.createdAt)}</span></div>
+      {!isVoice && item.renderBackend ? <div className="backend-note">渲染后端 · <b>{item.renderBackend === 'flashhead' ? 'SoulX-FlashHead Lite' : 'MuseTalk'}</b></div> : null}
       {item.processingStatus === 'processing'
         ? <div className="processing-note">正在生成形象特征与基础帧，完成后将自动变为可用。</div>
         : item.processingStatus === 'failed'
@@ -177,6 +178,7 @@ function PreviewDialog({ item, onClose }: { item: ResourceItem; onClose: () => v
         <span><b>类型</b>{item.mimeType ?? '—'}</span>
         <span><b>大小</b>{formatBytes(item.fileSize)}</span>
         <span><b>状态</b>{item.enabled ? '已启用' : '已停用'}</span>
+        {item.renderBackend ? <span><b>渲染后端</b>{item.renderBackend === 'flashhead' ? 'SoulX-FlashHead Lite' : 'MuseTalk'}</span> : null}
       </div>
     </section>
   </div>
@@ -218,6 +220,7 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
   const queryClient = useQueryClient()
   const [file, setFile] = useState<File | null>(null)
   const [localPreviewUrl, setLocalPreviewUrl] = useState('')
+  const [renderBackend, setRenderBackend] = useState<'musetalk' | 'flashhead'>('musetalk')
   const upload = useMutation({
     mutationFn: (body: FormData) => api<ResourceItem>(endpoint, { method: 'POST', body }),
     onSuccess: () => {
@@ -250,12 +253,16 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
       </div>
       <label>资源名称<input name="name" required maxLength={160} placeholder={isVoice ? '例如：沉稳男声' : '例如：展厅讲解员'} /></label>
       <label>说明<textarea name="description" maxLength={2000} placeholder="记录素材用途、授权范围或拍摄版本" /></label>
+      {!isVoice ? <label>渲染后端<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
+        <option value="musetalk">MuseTalk（视频模板，稳定）</option>
+        <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
+      </select></label> : null}
       {isVoice ? <label>参考文本<textarea name="referenceText" required maxLength={2000} /></label> : null}
       <label className={`file-field ${file ? 'has-file' : ''}`}>
         {file ? <CheckCircle2 aria-hidden /> : <UploadCloud aria-hidden />}
         <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
         {file ? <small>{formatBytes(file.size)} · 点击可重新选择</small> : <small>文件将安全上传至私有资产目录</small>}
-        <input name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
+        <input name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : renderBackend === 'flashhead' ? '.png,.jpg,.jpeg' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
       </label>
       {!isVoice && file && localPreviewUrl ? (
         <div className="upload-preview">
@@ -268,7 +275,7 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
       ) : null}
       {isVoice ? <label className="checkbox"><input name="authorized" type="checkbox" value="true" required />我确认已取得该声音的合法授权</label> : null}
       {upload.isError ? <div className="login-error" role="alert">{upload.error.message}</div> : null}
-      <div className="creation-note"><ShieldCheck aria-hidden /><span><b>创建后自动进行 MuseTalk 预处理</b><small>页面会自动刷新状态，完成后即可绑定到新会话。</small></span></div>
+      <div className="creation-note"><ShieldCheck aria-hidden /><span><b>创建后自动提交到所选渲染服务</b><small>FlashHead 仅接受 PNG/JPG；页面会自动刷新处理状态。</small></span></div>
       <div className="dialog-actions">
         <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
         <Button type="submit" disabled={upload.isPending}>{upload.isPending ? '安全上传中…' : '上传并创建'}</Button>

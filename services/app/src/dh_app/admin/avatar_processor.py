@@ -16,7 +16,9 @@ from .models import ProcessingJob, Resource, utcnow
 log = logging.getLogger(__name__)
 
 
-async def submit_avatar_to_renderer(resource_id: str, source: Path) -> None:
+async def submit_avatar_to_renderer(
+    resource_id: str, source: Path, render_backend: str
+) -> None:
     async def chunks():
         async with aiofiles.open(source, "rb") as asset:
             while chunk := await asset.read(1024 * 1024):
@@ -28,7 +30,10 @@ async def submit_avatar_to_renderer(resource_id: str, source: Path) -> None:
     )
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         response = await client.post(
-            endpoint(settings.render_endpoint, f"/v1/avatars/{resource_id}/prepare"),
+            endpoint(
+                settings.render_endpoint_for(render_backend),
+                f"/v1/avatars/{resource_id}/prepare",
+            ),
             params={"extension": source.suffix.lower()},
             content=chunks(),
             headers={"Content-Type": "application/octet-stream"},
@@ -124,13 +129,13 @@ class AvatarProcessor:
             if job is not None:
                 job.status = "processing"
                 job.code = None
-                job.message = "正在生成 MuseTalk 形象特征、遮罩和基础帧。"
+                job.message = f"正在准备 {resource.render_backend} 形象素材。"
                 job.updated_at = utcnow()
             source = Path(resource.file_path).resolve()
             await db.commit()
 
         try:
-            await submit_avatar_to_renderer(resource_id, source)
+            await submit_avatar_to_renderer(resource_id, source, resource.render_backend)
         except asyncio.CancelledError:
             raise
         except (OSError, RuntimeError, httpx.HTTPError) as exc:
@@ -138,14 +143,14 @@ class AvatarProcessor:
                 resource_id,
                 status="failed",
                 code="AVATAR_PREPROCESSING_FAILED",
-                message=str(exc)[-2000:] or "MuseTalk 形象预处理失败。",
+                message=str(exc)[-2000:] or "形象预处理失败。",
             )
             return
         await self._finish(
             resource_id,
             status="ready",
             code=None,
-            message="MuseTalk 形象预处理完成，可用于新会话。",
+            message=f"{resource.render_backend} 形象预处理完成，可用于新会话。",
         )
 
     async def _finish(

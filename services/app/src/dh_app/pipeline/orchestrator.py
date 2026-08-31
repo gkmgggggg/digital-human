@@ -6,7 +6,7 @@ import asyncio
 import uuid
 
 from ..admin.service import recorder
-from ..clients import ASRClient, AudioChunk, LLMClient, RenderClient, TTSClient
+from ..clients import ASRClient, AudioChunk, LLMClient, RenderClient, RenderClientRouter, TTSClient
 from ..config import Settings, settings
 from ..models.messages import SpeakStop
 from ..session import Session
@@ -26,17 +26,21 @@ class PipelineOrchestrator:
         asr: ASRClient,
         llm: LLMClient,
         tts: TTSClient,
-        render: RenderClient,
+        render: RenderClient | RenderClientRouter,
         *,
         config: Settings = settings,
     ) -> None:
         self.asr = asr
         self.llm = llm
         self.tts = tts
-        self.render = render
+        self.render = (
+            render
+            if isinstance(render, RenderClientRouter)
+            else RenderClientRouter({"musetalk": render})
+        )
         self.config = config
         self.input_pipeline = InputPipeline(asr, sample_rate=config.mic_sample_rate)
-        self.render_relay = RenderRelay(render, config=config)
+        self.render_relay = RenderRelay(self.render, config=config)
         self.reply_pipeline = ReplyPipeline(llm, tts, self.render_relay, config=config)
         self._runtime: dict[str, SessionRuntime] = {}
 
@@ -53,7 +57,14 @@ class PipelineOrchestrator:
                 timeout_s=timeout,
             ),
             TTSClient(config.tts_endpoint, timeout_s=timeout),
-            RenderClient(config.render_endpoint, timeout_s=timeout),
+            RenderClientRouter(
+                {
+                    "musetalk": RenderClient(config.render_endpoint, timeout_s=timeout),
+                    "flashhead": RenderClient(
+                        config.flashhead_render_endpoint, timeout_s=timeout
+                    ),
+                }
+            ),
             config=config,
         )
 
@@ -193,6 +204,7 @@ class PipelineOrchestrator:
                     session.id,
                     victim.id,
                     abort_render=not render_interrupt_acknowledged,
+                    render_backend=session.render_backend,
                 ),
                 name="abort-downstream",
             )
@@ -250,11 +262,14 @@ class PipelineOrchestrator:
         utterance_id: str,
         *,
         abort_render: bool,
+        render_backend: str,
     ) -> None:
         requests = [
             self.llm.abort(session_id, utterance_id),
             self.tts.abort(session_id, utterance_id),
         ]
         if abort_render:
-            requests.append(self.render.abort(session_id, utterance_id))
+            requests.append(
+                self.render.for_backend(render_backend).abort(session_id, utterance_id)
+            )
         await asyncio.gather(*requests, return_exceptions=True)

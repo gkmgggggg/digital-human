@@ -80,6 +80,7 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
         case SessionStart():
             profile = await resolve_session_profile(msg.avatarId, msg.voiceId, msg.kbId)
             session.avatar_id = profile.avatar_id
+            session.render_backend = profile.render_backend
             session.voice_id = profile.voice_id
             session.kb_id = profile.kb_id
             session.persona_version = profile.persona_version
@@ -89,6 +90,7 @@ async def _dispatch(session: Session, msg: ClientMessage) -> None:
                 "session.profile",
                 session_id=session.id,
                 avatar_id=session.avatar_id,
+                render_backend=session.render_backend,
                 voice_id=session.voice_id,
                 kb_id=session.kb_id,
                 persona_version=session.persona_version,

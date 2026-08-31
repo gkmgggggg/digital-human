@@ -31,6 +31,7 @@ LEGACY_DEFAULTS = {"avatar": "default", "voice": "voice_default", "knowledge": "
 @dataclass(frozen=True)
 class SessionProfile:
     avatar_id: str
+    render_backend: str
     voice_id: str
     kb_id: str
     persona_version: int | None
@@ -82,6 +83,8 @@ async def resolve_session_profile(
         bindings = {
             row.kind: row.resource_id for row in (await db.scalars(select(DefaultBinding))).all()
         }
+        resolved_avatar_id = avatar_id or bindings.get("avatar", LEGACY_DEFAULTS["avatar"])
+        avatar = await db.get(Resource, resolved_avatar_id)
         persona = await db.scalar(
             select(PersonaVersion)
             .where(PersonaVersion.published.is_(True))
@@ -89,7 +92,8 @@ async def resolve_session_profile(
             .limit(1)
         )
     return SessionProfile(
-        avatar_id=avatar_id or bindings.get("avatar", LEGACY_DEFAULTS["avatar"]),
+        avatar_id=resolved_avatar_id,
+        render_backend=avatar.render_backend if avatar is not None else "musetalk",
         voice_id=voice_id or bindings.get("voice", LEGACY_DEFAULTS["voice"]),
         kb_id=kb_id or bindings.get("knowledge", LEGACY_DEFAULTS["knowledge"]),
         persona_version=persona.version if persona else None,
@@ -150,6 +154,7 @@ class AdminRecorder:
                     .where(ConversationRecord.id == payload["session_id"])
                     .values(
                         avatar_id=payload["avatar_id"],
+                        render_backend=payload["render_backend"],
                         voice_id=payload["voice_id"],
                         kb_id=payload["kb_id"],
                         persona_version=payload["persona_version"],

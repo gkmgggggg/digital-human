@@ -186,7 +186,8 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 | 19001 | asr-svc | |
 | 19002 | rag-svc | |
 | 19003 | tts-svc | |
-| 19004 | render-svc | |
+| 19004 | MuseTalk render | 稳定默认后端 |
+| 19005 | FlashHead render | 可选独立实例，真实 GPU 验收前不作为默认 |
 | 18000 | llm-svc (vLLM) | |
 | 16333 | qdrant | |
 | 19000 | minio | |
@@ -330,6 +331,23 @@ curl --fail http://127.0.0.1:19004/health
 会话首帧或打断后的恢复帧独立起解。render-svc 在会话内持续输出：静默阶段使用基础形象帧，
 说话阶段切换为 MuseTalk 推理帧，并复用同一个 NVENC 编码器。
 
+可选的 SoulX-FlashHead Lite 实例必须使用独立 Python/CUDA 环境和 `19005` 端口，不与
+MuseTalk 进程混装依赖：
+
+```bash
+cp deploy/systemd/flashhead-render.env.example \
+  ~/.config/digital-human/flashhead-render.env
+cp deploy/systemd/dh-flashhead-render.service \
+  ~/.config/systemd/user/dh-flashhead-render.service
+systemctl --user daemon-reload
+systemctl --user enable --now dh-flashhead-render.service
+curl --fail http://127.0.0.1:19005/health
+```
+
+在 app 环境中用 `DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005` 配置路由。FlashHead
+实例和 MuseTalk 实例可以独立启停；但同卡同时常驻的显存与并发尚未实测，启用前必须检查
+GPU 余量。
+
 ## 9. 待确认清单
 
 已解决：
@@ -339,6 +357,7 @@ curl --fail http://127.0.0.1:19004/health
 
 待办：
 - [ ] **实测 MuseTalk 在 4090D 上的实际帧率**（M0 首要验证项，决定并发路数）
+- [ ] 实测 SoulX-FlashHead Lite 的首帧、显存、25fps、长会话漂移与打断恢复
 - [ ] 实测 Qwen3-14B-AWQ + vLLM 开启 Prefix Cache 后的 TTFT
 - [ ] 当前 GPU 是否有他人任务、可独占的时间窗口
 - [ ] `~/models/` 下已有哪些权重（避免重复下载）

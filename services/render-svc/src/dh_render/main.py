@@ -73,10 +73,14 @@ class StreamRegistry:
 def create_app(
     settings: Settings | None = None,
     *,
-    backend_factory: BackendFactory = MuseTalkBackend,
-    avatar_preparer: AvatarPreparer = prepare_avatar,
+    backend_factory: BackendFactory | None = None,
+    avatar_preparer: AvatarPreparer | None = None,
 ) -> FastAPI:
     config = settings or Settings.from_env()
+    if backend_factory is None:
+        backend_factory = _backend_factory(config.backend)
+    if avatar_preparer is None:
+        avatar_preparer = prepare_avatar
     registry = StreamRegistry()
 
     @asynccontextmanager
@@ -94,7 +98,7 @@ def create_app(
         backend: RendererBackend = request.app.state.backend
         return {
             "status": "ok",
-            "backend": "musetalk-nvenc",
+            "backend": f"{config.backend}-nvenc",
             "fps": config.fps,
             "avatars": backend.avatar_ids,
             "activeStreams": registry.count,
@@ -177,9 +181,8 @@ def create_app(
                 await asyncio.to_thread(destination.close)
             if size == 0:
                 raise HTTPException(status_code=422, detail="avatar source is empty")
-            source = temp_dir if suffix in {".png", ".jpg", ".jpeg"} else source_file
             try:
-                await avatar_preparer(config, avatar_id, source)
+                await avatar_preparer(config, avatar_id, source_file)
             except RuntimeError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)[-2000:]) from exc
         finally:
@@ -187,6 +190,16 @@ def create_app(
         return {"avatarId": avatar_id, "status": "ready"}
 
     return app
+
+
+def _backend_factory(backend: str) -> BackendFactory:
+    if backend == "musetalk":
+        return MuseTalkBackend
+    if backend == "flashhead":
+        from .flashhead_backend import FlashHeadBackend
+
+        return FlashHeadBackend
+    raise ValueError(f"unsupported render backend: {backend}")
 
 
 async def _stream_media_ws(

@@ -11,7 +11,7 @@ from dh_app.main import app
 
 
 def _configured_client(monkeypatch, tmp_path):
-    async def prepared(_resource_id, _source):
+    async def prepared(_resource_id, _source, _render_backend):
         return None
 
     monkeypatch.setattr(
@@ -131,6 +131,7 @@ def test_avatar_lifecycle_and_authenticated_preview(monkeypatch, tmp_path):
         avatar = created.json()
         assert avatar["enabled"] is True
         assert avatar["processingStatus"] == "processing"
+        assert avatar["renderBackend"] == "musetalk"
         assert avatar["previewUrl"].endswith(f"/{avatar['id']}/content")
 
         ready = _wait_for_avatar_status(client, avatar["id"], "ready")
@@ -173,6 +174,51 @@ def test_avatar_lifecycle_and_authenticated_preview(monkeypatch, tmp_path):
         )
 
 
+def test_flashhead_avatar_uses_isolated_processor(monkeypatch, tmp_path):
+    captured = {}
+
+    async def prepared(resource_id, source, render_backend):
+        captured.update(
+            resource_id=resource_id,
+            source=source.name,
+            render_backend=render_backend,
+        )
+
+    with _configured_client(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr(
+            "dh_app.admin.avatar_processor.submit_avatar_to_renderer", prepared
+        )
+        csrf = _login(client)
+        created = client.post(
+            "/api/admin/avatars",
+            headers={"X-CSRF-Token": csrf},
+            data={"name": "参考图形象", "renderBackend": "flashhead"},
+            files={"file": ("portrait.jpg", b"image", "image/jpeg")},
+        )
+        assert created.status_code == 200
+        payload = created.json()
+        assert payload["renderBackend"] == "flashhead"
+        _wait_for_avatar_status(client, payload["id"], "ready")
+        assert captured == {
+            "resource_id": payload["id"],
+            "source": f"{payload['id']}.jpg",
+            "render_backend": "flashhead",
+        }
+
+
+def test_flashhead_avatar_rejects_video(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        response = client.post(
+            "/api/admin/avatars",
+            headers={"X-CSRF-Token": csrf},
+            data={"name": "错误素材", "renderBackend": "flashhead"},
+            files={"file": ("portrait.mp4", b"video", "video/mp4")},
+        )
+        assert response.status_code == 422
+        assert "PNG 或 JPG" in response.json()["message"]
+
+
 def test_default_avatar_cannot_be_disabled(monkeypatch, tmp_path):
     with _configured_client(monkeypatch, tmp_path) as client:
         csrf = _login(client)
@@ -186,7 +232,7 @@ def test_default_avatar_cannot_be_disabled(monkeypatch, tmp_path):
 
 
 def test_avatar_preprocessing_failure_is_reported(monkeypatch, tmp_path):
-    async def failed(_resource_id, _source):
+    async def failed(_resource_id, _source, _render_backend):
         raise RuntimeError("no face detected")
 
     with _configured_client(monkeypatch, tmp_path) as client:

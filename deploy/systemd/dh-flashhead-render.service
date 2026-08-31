@@ -1,0 +1,16 @@
+[Unit]
+Description=Digital Human SoulX-FlashHead Lite render service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/SoulX-FlashHead
+EnvironmentFile=%h/.config/digital-human/flashhead-render.env
+ExecStart=%h/projects/SoulX-FlashHead/.venv/bin/python -m dh_render.main
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

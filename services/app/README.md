@@ -20,7 +20,7 @@
 | `pipeline/reply_pipeline.py` | LLM→分句→TTS→会话级持续 render 发言流 |
 | `pipeline/render_relay.py` | 持续 render 连接、媒体转发和代际切换 |
 | `pipeline/runtime.py` / `state.py` | 会话运行时状态与状态消息推送 |
-| `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort |
+| `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort；render 按形象后端路由 |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
 | `api/admin.py` | `/api/admin/*` 管理 API、鉴权、资源与会话查询 |
 | `admin/` | SQLite 元数据、异步会话记录、形象预处理任务、审计、默认资源与人设快照 |
@@ -59,5 +59,9 @@ SQLite 与上传资产默认写入 `services/app/data/`，生产应改为仓库�
 `DH_WEBRTC_ICE_SERVERS` 配置 STUN/TURN JSON；生产 TURN 应使用短期凭据。
 
 render WebSocket 随浏览器会话建立并持续输出视频；静默、聆听和思考复用同一待机帧序列，
-说话时在同一编码时间线上切换为 MuseTalk 结果。正常 `speak.stop(finished)` 不清空浏览器
+说话时在同一编码时间线上切换为所选渲染后端的结果。正常 `speak.stop(finished)` 不清空浏览器
 媒体；客户端排空到最终 PTS 后确认完成。
+
+形象资源记录 `renderBackend=musetalk|flashhead`。app 分别使用 `DH_RENDER_ENDPOINT` 和
+`DH_FLASHHEAD_RENDER_ENDPOINT` 路由形象预处理、会话 WebSocket 和 abort。该值在
+`session.start` 时快照，运行期不跟随管理端修改。

@@ -12,6 +12,7 @@
 - [连续发言媒体流水线](continuous-utterance-media.md)：已完成的阶段性方案；现由 ADR-0004 的会话级持续视频替代。
 - [麦克风降噪与数字人输出防回灌方案](audio-echo-noise-suppression.md)：P2 草案，规划采集能力校验、输出参考检测、ASR 状态门控和扬声器实机验收。
 - [app 内部编排职责拆分](app-orchestration-responsibility-split.md)：已完成的内部重构，拆分输入、回复、Render 转发与会话运行时职责，不改变协议和用户行为。
+- [MuseTalk 与 SoulX-FlashHead 双渲染后端](dual-render-backends.md)：方案 A 已完成仓库实现与自动化验证，等待真实 GPU、长会话和打断延迟验收。
 
 ## 新计划模板
 

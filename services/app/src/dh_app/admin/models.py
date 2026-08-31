@@ -47,6 +47,7 @@ class Resource(Base):
     checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reference_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     authorized: Mapped[bool] = mapped_column(Boolean, default=False)
+    render_backend: Mapped[str] = mapped_column(String(32), default="musetalk")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -98,6 +99,7 @@ class ConversationRecord(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     state: Mapped[str] = mapped_column(String(32), default="idle", index=True)
     avatar_id: Mapped[str] = mapped_column(String(80), default="default", index=True)
+    render_backend: Mapped[str] = mapped_column(String(32), default="musetalk", index=True)
     voice_id: Mapped[str] = mapped_column(String(80), default="voice_default")
     kb_id: Mapped[str] = mapped_column(String(80), default="kb_default")
     persona_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
