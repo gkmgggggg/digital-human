@@ -1,5 +1,6 @@
 [Unit]
 Description=Digital Human MuseTalk render service
+Conflicts=dh-flashhead-render.service
 Wants=network-online.target
 After=network-online.target
 

@@ -1,7 +1,7 @@
 # 本地服务器服务检查与启停手册
 
 > 状态：维护中  
-> 最后核验：2026-08-26  
+> 最后核验：2026-08-31  
 > 目标机器：`yj@192.168.5.17`（主机名 `mj`）
 
 本文用于检查、停止、启动和重启数字人开发验证环境。部署与资源规划见
@@ -11,16 +11,49 @@ cAdvisor、DCGM Exporter 等公共监控服务。
 
 ## 1. 当前服务清单
 
-下表是 2026-08-26 的核验结果。每次操作前仍应执行第 2 节重新检查，因为运行状态可能变化。
+下表是 2026-08-31 的核验结果。每次操作前仍应执行第 2 节重新检查，因为运行状态可能变化。
 
 | 服务 | 托管方式 | 宿主机端口 | 说明 |
 |---|---|---:|---|
 | `dh-app.service` | 用户级 systemd | 18080 | FastAPI 网关与编排 |
 | `dh-render.service` | 用户级 systemd | 19004 | 原生 MuseTalk 渲染，使用 GPU |
+| `dh-flashhead-render.service` | 用户级 systemd | 19005 | SoulX-FlashHead Lite 渲染，使用 GPU；与 `dh-render.service` 互斥 |
 | `dh-asr-svc` | Docker Compose | 19001 | ASR HTTP 协议服务 |
 | `dh-funasr-runtime` | Docker Compose | 无外部端口 | FunASR CPU Runtime，供 ASR 服务调用 |
 | `dh-tts-svc` | Docker Compose | 19003 | CosyVoice TTS，使用 GPU |
 | `dh-llm-svc` | 独立 Docker 容器 | 18000 | vLLM OpenAI 兼容服务，使用 GPU |
+
+### 1.1 两个渲染服务互斥
+
+`dh-render.service`（MuseTalk）与 `dh-flashhead-render.service`（FlashHead）都占用 GPU，
+且同一时刻只应有一个对外提供渲染。两个单元在 `[Unit]` 中互相声明了 `Conflicts=`：
+
+```ini
+# dh-render.service
+Conflicts=dh-flashhead-render.service
+
+# dh-flashhead-render.service
+Conflicts=dh-render.service
+```
+
+因此 `systemctl --user start` 其中一个时，systemd 会自动停止另一个，不需要手工先停。
+被 systemd 主动停止的一方不会被 `Restart=always` 拉回。
+
+开机自启同一时刻也只能有一个：当前 `dh-render.service` 为 `enabled`，
+`dh-flashhead-render.service` 为 `disabled`。切换默认后端时两条命令成对执行：
+
+```bash
+# 默认改为 FlashHead
+systemctl --user disable dh-render.service
+systemctl --user enable --now dh-flashhead-render.service
+
+# 默认改回 MuseTalk
+systemctl --user disable dh-flashhead-render.service
+systemctl --user enable --now dh-render.service
+```
+
+切换后需确认 `services/app` 的 `DH_RENDER_BACKEND` 及对应端点配置指向正在运行的那个后端，
+否则网关会把请求转发到已停止的端口。
 
 相关目录：
 
@@ -40,14 +73,15 @@ ssh yj@192.168.5.17
 
 ```bash
 echo "== systemd 服务 =="
-systemctl --user --no-pager --full status dh-app.service dh-render.service
+systemctl --user --no-pager --full status dh-app.service dh-render.service \
+  dh-flashhead-render.service
 
 echo "== 数字人容器 =="
 docker ps --filter 'name=dh-' \
   --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 echo "== 健康检查 =="
-for port in 18000 18080 19001 19003 19004; do
+for port in 18000 18080 19001 19003 19004 19005; do
   status=$(curl --silent --show-error --output /dev/null \
     --write-out '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/health" || true)
   printf '%s\tHTTP %s\n' "$port" "${status:-连接失败}"
@@ -61,7 +95,8 @@ nvidia-smi
 
 ```text
 18000  LLM       18080  app       19001  ASR
-19003  TTS       19004  render
+19003  TTS       19004  render(MuseTalk)
+19005  render(FlashHead)
 ```
 
 `systemctl status` 在服务正常时也可能因为分页器等待输入；按 `q` 退出即可。脚本中的
@@ -70,9 +105,10 @@ nvidia-smi
 ### 2.2 检查端口和日志
 
 ```bash
-ss -ltnp | grep -E ':(18000|18080|19001|19003|19004)\b' || true
+ss -ltnp | grep -E ':(18000|18080|19001|19003|19004|19005)\b' || true
 
-journalctl --user -u dh-app.service -u dh-render.service -n 100 --no-pager
+journalctl --user -u dh-app.service -u dh-render.service \
+  -u dh-flashhead-render.service -n 100 --no-pager
 
 cd /home/yj/projects/digital-human/services/asr-svc
 docker compose logs --tail=100
@@ -92,7 +128,7 @@ docker logs --tail=100 dh-llm-svc
 
 ```bash
 # 1. 停止流量入口和渲染
-systemctl --user stop dh-app.service dh-render.service
+systemctl --user stop dh-app.service dh-render.service dh-flashhead-render.service
 
 # 2. 停止 TTS
 cd /home/yj/projects/digital-human/services/tts-svc
@@ -114,15 +150,17 @@ docker stop dh-llm-svc
 随用户服务管理器自动启动，执行：
 
 ```bash
-systemctl --user disable --now dh-app.service dh-render.service
+systemctl --user disable --now dh-app.service dh-render.service \
+  dh-flashhead-render.service
 ```
 
 关闭后验证：
 
 ```bash
-systemctl --user is-active dh-app.service dh-render.service || true
+systemctl --user is-active dh-app.service dh-render.service \
+  dh-flashhead-render.service || true
 docker ps --filter 'name=dh-'
-ss -ltn | grep -E ':(18000|18080|19001|19003|19004)\b' \
+ss -ltn | grep -E ':(18000|18080|19001|19003|19004|19005)\b' \
   || echo '数字人服务端口已全部关闭'
 nvidia-smi
 ```
@@ -225,8 +263,10 @@ docker logs --tail=200 dh-tts-svc
 ### systemd 服务启动失败
 
 ```bash
-systemctl --user status dh-app.service dh-render.service --no-pager
-journalctl --user -u dh-app.service -u dh-render.service -n 200 --no-pager
+systemctl --user status dh-app.service dh-render.service \
+  dh-flashhead-render.service --no-pager
+journalctl --user -u dh-app.service -u dh-render.service \
+  -u dh-flashhead-render.service -n 200 --no-pager
 ```
 
 配置变更后先重新加载单元，再重启：

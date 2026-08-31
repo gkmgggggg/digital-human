@@ -1,5 +1,6 @@
 [Unit]
 Description=Digital Human SoulX-FlashHead Lite render service
+Conflicts=dh-render.service
 Wants=network-online.target
 After=network-online.target
 
