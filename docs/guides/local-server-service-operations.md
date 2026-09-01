@@ -97,8 +97,11 @@ DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005
 - ASR Compose：`/home/yj/projects/digital-human/services/asr-svc`
 - TTS Compose：`/home/yj/projects/digital-human/services/tts-svc`
 - 渲染服务代码（两个后端共用）：`/home/yj/projects/digital-human/services/render-svc/src`
-- MuseTalk 运行时：`~/projects/LiveTalking`（`.pixi/envs/default/bin/python`）
-- FlashHead 运行时：`~/projects/SoulX-FlashHead`（`.venv/bin/python`）
+- MuseTalk 推理代码：`services/render-svc/vendor/livetalking/`（随仓库分发，见 ADR-0007）
+- MuseTalk Python 环境：`~/runtimes/musetalk/`（`.pixi/envs/default/bin/python`）
+- MuseTalk 权重与形象：`~/models/render/musetalk/`（`models/` 与 `data/avatars`，即数据根）
+- 三者可独立重建，重建步骤见 `deploy/runtimes/musetalk/README.md`
+- FlashHead 运行时：`~/projects/SoulX-FlashHead`（`.venv/bin/python`，权重与形象仍在仓库内）
 - systemd 用户单元：`~/.config/systemd/user/`
 - 服务环境变量：`~/.config/digital-human/`（`app.env`、`render.env`、`flashhead-render.env`）
 
@@ -109,6 +112,12 @@ DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005
 ```bash
 ssh yj@192.168.5.17
 ```
+
+> 代理注意：服务器通过 `http://192.168.5.5:8890` 访问外网，配置写在 `~/.profile` 里。
+> `ssh yj@192.168.5.17 '<命令>'` 这种非交互执行**不读 `~/.profile`**，拿不到代理，
+> 访问 GitHub 等外网会超时或报 `curl 16 Error in the HTTP2 framing layer`。
+> 需要外网时在命令里自行 `export http_proxy/https_proxy/no_proxy`。同理 `pixi`
+> 也不在非交互 `PATH` 中，要用绝对路径 `~/.pixi/bin/pixi`。
 
 ### 2.1 一次性状态检查
 

@@ -86,16 +86,23 @@ class MuseTalkBackend:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # Code and data live apart: the MuseTalk runtime is vendored in this repository
+        # (vendor/livetalking) while weights and avatars stay on the deployment host.
         root = Path(settings.runtime_root).resolve()
         if not root.is_dir():
             raise RuntimeError(f"MuseTalk runtime root does not exist: {root}")
+        code_root = Path(settings.musetalk_code_root).resolve()
+        if not (code_root / "avatars" / "musetalk_avatar.py").is_file():
+            raise RuntimeError(f"vendored MuseTalk runtime does not exist: {code_root}")
         avatar_dir = root / "data" / "avatars" / settings.default_avatar_id
         if not avatar_dir.is_dir():
             raise RuntimeError(f"avatar does not exist: {avatar_dir}")
 
+        # load_all_model() resolves weights as paths relative to the working directory,
+        # so the process must sit in the data root, not in the vendored code.
         os.chdir(root)
-        if str(root) not in sys.path:
-            sys.path.insert(0, str(root))
+        if str(code_root) not in sys.path:
+            sys.path.insert(0, str(code_root))
         module = importlib.import_module("avatars.musetalk_avatar")
         image_module = importlib.import_module("utils.image")
         self.modules = _RuntimeModules(

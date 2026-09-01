@@ -10,9 +10,9 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=%h/projects/LiveTalking
+WorkingDirectory=%h/models/render/musetalk
 EnvironmentFile=%h/.config/digital-human/render.env
-ExecStart=%h/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.main
+ExecStart=%h/runtimes/musetalk/.pixi/envs/default/bin/python -m dh_render.main
 Restart=always
 RestartSec=5
 TimeoutStopSec=15

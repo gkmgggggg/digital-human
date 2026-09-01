@@ -23,11 +23,17 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dh_render"]
+# vendored MuseTalk 运行时随包分发，否则安装后 musetalk_code_root 默认路径不存在
+force-include = { "vendor/livetalking" = "dh_render/../vendor/livetalking" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+norecursedirs = ["vendor"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# vendor/ 是 LiveTalking 的部分副本（Apache-2.0），保持与上游可比，不按本项目规范检查。
+# 来源与改动见 vendor/livetalking/NOTICE.md。
+extend-exclude = ["vendor"]

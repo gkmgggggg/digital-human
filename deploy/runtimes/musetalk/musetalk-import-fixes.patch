@@ -1,0 +1,38 @@
+diff --git a/avatars/musetalk/genavatar.py b/avatars/musetalk/genavatar.py
+index de10409..6242b74 100644
+--- a/avatars/musetalk/genavatar.py
++++ b/avatars/musetalk/genavatar.py
+@@ -14,10 +14,7 @@ from avatars.musetalk.utils.preprocessing import get_landmark_and_bbox, read_img
+ from avatars.musetalk.utils.blending import get_image_prepare_material
+ from avatars.musetalk.utils.utils import load_all_model
+ 
+-try:
+-    from utils.face_parsing import FaceParsing
+-except ModuleNotFoundError:
+-    from avatars.musetalk.utils.face_parsing import FaceParsing
++from avatars.musetalk.utils.face_parsing import FaceParsing
+ 
+ 
+ def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
+diff --git a/avatars/musetalk/utils/__init__.py b/avatars/musetalk/utils/__init__.py
+index b58c41d..5cd69e6 100644
+--- a/avatars/musetalk/utils/__init__.py
++++ b/avatars/musetalk/utils/__init__.py
+@@ -1,5 +1 @@
+-import sys
+-from os.path import abspath, dirname
+-current_dir = dirname(abspath(__file__))
+-parent_dir = dirname(current_dir)
+-sys.path.append(parent_dir+'/utils')
++"""MuseTalk utility package."""
+diff --git a/avatars/musetalk/utils/preprocessing.py b/avatars/musetalk/utils/preprocessing.py
+index 6965d23..8295513 100755
+--- a/avatars/musetalk/utils/preprocessing.py
++++ b/avatars/musetalk/utils/preprocessing.py
+@@ -1,5 +1,5 @@
+ import sys
+-from face_detection import FaceAlignment,LandmarksType
++from avatars.musetalk.utils.face_detection import FaceAlignment, LandmarksType
+ from os import listdir, path
+ import subprocess
+ import numpy as np

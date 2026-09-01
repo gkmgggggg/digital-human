@@ -21,8 +21,20 @@ FlashHead 实例使用独立 SoulX-FlashHead Python 运行时、CUDA 12.8/PyTorc
 服务通过 `DH_RENDER_RUNTIME_ROOT` 动态加载所选模型运行时。MuseTalk 实例使用 `19004`，
 FlashHead 实例使用 `19005`；两者都不承载 WebRTC、LLM、ASR 或 TTS。
 
+MuseTalk 的推理代码不再依赖部署机上的第三方仓库工作树，而是随本仓库分发于
+`vendor/livetalking/`（LiveTalking 的部分副本，Apache-2.0，来源与改动见其
+`NOTICE.md`）。因此该后端有两个独立的根：
+
+| 配置 | 含义 | 典型值 |
+|---|---|---|
+| `DH_RENDER_MUSETALK_CODE_ROOT` | 推理代码根，默认指向仓库内 `vendor/livetalking` | 一般不需要设置 |
+| `DH_RENDER_RUNTIME_ROOT` | 数据根，存放 `models/` 权重与 `data/avatars` 形象 | `/home/yj/models/render/musetalk` |
+
+上游 `load_all_model()` 按工作目录相对解析权重路径，因此进程的工作目录必须是**数据根**，
+而不是 vendored 代码所在目录。FlashHead 仍使用仓库外的独立运行时。
+
 `POST /v1/avatars/{avatar_id}/prepare` 接收 app 流式提交的形象源素材。MuseTalk 调用
-`avatars/musetalk/genavatar.py` 生成 v1.5 预处理产物；FlashHead 接受 PNG/JPG 并原子写入参考图
+vendored 的 `avatars/musetalk/genavatar.py` 生成 v1.5 预处理产物；FlashHead 接受 PNG/JPG 并原子写入参考图
 与 manifest。处理完成的目录会被动态发现，不需要重启实例。
 
 每个浏览器会话使用一条全双工 render WebSocket。服务以固定帧率持续返回 H.264：静默、
@@ -50,11 +62,11 @@ uv run ruff check .
 CUDA_VISIBLE_DEVICES=0 \
 PYTHONPATH=/home/yj/projects/digital-human/services/render-svc/src \
 DH_RENDER_BACKEND=musetalk \
-DH_RENDER_RUNTIME_ROOT=/home/yj/projects/LiveTalking \
+DH_RENDER_RUNTIME_ROOT=/home/yj/models/render/musetalk \
 DH_RENDER_DEFAULT_AVATAR_ID=musetalk_avatar1 \
 DH_RENDER_AVATAR_MAX_MB=500 \
 DH_RENDER_AVATAR_PREPARE_TIMEOUT_S=3600 \
-/home/yj/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.main
+/home/yj/runtimes/musetalk/.pixi/envs/default/bin/python -m dh_render.main
 ```
 
 FlashHead 使用 `deploy/systemd/flashhead-render.env.example` 和

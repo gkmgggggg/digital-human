@@ -1,0 +1,259 @@
+diff --git a/.env.example b/.env.example
+index 301dc05..a8f579a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -2,4 +2,11 @@ TENCENT_APPID=xxxxxxxx
+ TENCENT_SECRET_KEY=xxxxxxxx
+ TENCENT_SECRET_ID=xxxxxxxx
+ DASHSCOPE_API_KEY=xxxxxxxx
+-DOUBAO_API_KEY=xxxxxxxx
+\ No newline at end of file
++DOUBAO_API_KEY=xxxxxxxx
++
++# Local OpenAI-compatible LLM (defaults shown below)
++LIVETALKING_LLM_BASE_URL=http://127.0.0.1:18000/v1
++LIVETALKING_LLM_MODEL=Qwen3-14B-AWQ
++LIVETALKING_LLM_API_KEY=local-vllm
++LIVETALKING_LLM_TEMPERATURE=0.4
++LIVETALKING_LLM_MAX_TOKENS=512
+diff --git a/.gitignore b/.gitignore
+index 2a83f0a..9e79c57 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -19,3 +19,6 @@ workspace/log_ngp.txt
+ models/
+ *.log
+ dist
++# pixi environments
++.pixi/*
++!.pixi/config.toml
+diff --git a/avatars/musetalk/genavatar.py b/avatars/musetalk/genavatar.py
+index de10409..6242b74 100644
+--- a/avatars/musetalk/genavatar.py
++++ b/avatars/musetalk/genavatar.py
+@@ -14,10 +14,7 @@ from avatars.musetalk.utils.preprocessing import get_landmark_and_bbox, read_img
+ from avatars.musetalk.utils.blending import get_image_prepare_material
+ from avatars.musetalk.utils.utils import load_all_model
+ 
+-try:
+-    from utils.face_parsing import FaceParsing
+-except ModuleNotFoundError:
+-    from avatars.musetalk.utils.face_parsing import FaceParsing
++from avatars.musetalk.utils.face_parsing import FaceParsing
+ 
+ 
+ def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
+diff --git a/avatars/musetalk/utils/__init__.py b/avatars/musetalk/utils/__init__.py
+index b58c41d..5cd69e6 100644
+--- a/avatars/musetalk/utils/__init__.py
++++ b/avatars/musetalk/utils/__init__.py
+@@ -1,5 +1 @@
+-import sys
+-from os.path import abspath, dirname
+-current_dir = dirname(abspath(__file__))
+-parent_dir = dirname(current_dir)
+-sys.path.append(parent_dir+'/utils')
++"""MuseTalk utility package."""
+diff --git a/avatars/musetalk/utils/preprocessing.py b/avatars/musetalk/utils/preprocessing.py
+index 6965d23..8295513 100755
+--- a/avatars/musetalk/utils/preprocessing.py
++++ b/avatars/musetalk/utils/preprocessing.py
+@@ -1,5 +1,5 @@
+ import sys
+-from face_detection import FaceAlignment,LandmarksType
++from avatars.musetalk.utils.face_detection import FaceAlignment, LandmarksType
+ from os import listdir, path
+ import subprocess
+ import numpy as np
+diff --git a/config.yaml b/config.yaml
+index b05871d..9126700 100644
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,6 +1,8 @@
+ ###############################################################################
+ #  LiveTalking Configuration
+ #  CLI arguments override values in this file
++#  Default server scenario:
++#  microphone -> local SenseVoiceSmall ASR -> local Qwen3-14B-AWQ -> EdgeTTS -> MuseTalk
+ ###############################################################################
+ 
+ # -------- Audio ----------------------------------------------------------
+@@ -9,9 +11,13 @@ m: 8
+ r: 10
+ 
+ # -------- Avatar Model ----------------------------------------------------------
+-model: wav2lip                 # musetalk / wav2lip / ultralight
+-avatar_id: wav2lip256_avatar1
+-batch_size: 16
++# RTX 4090 D server profile:
++# - MuseTalk provides better visual quality and is fast enough for real-time use.
++# - A single LiveTalking process uses the default CUDA device; select the GPU
++#   when starting the process with CUDA_VISIBLE_DEVICES.
++model: musetalk                # musetalk / wav2lip / ultralight
++avatar_id: musetalk_avatar1    # must exist under data/avatars/
++batch_size: 16                 # conservative real-time starting point for a 4090 D
+ 
+ # -------- Custom Actions ----------------------------------------------------------
+ customvideo_config: ''
+@@ -26,5 +32,5 @@ TTS_SERVER: ''                 # TTS server URL, no trailing slash
+ transport: webrtc              # rtcpush / webrtc / rtmp / virtualcam
+ stun: 'stun:stun.freeswitch.org:3478'  # stun server URL
+ push_url: ''                   # push URL for rtcpush/rtmp (not needed for webrtc/virtualcam)
+-max_session: 5                 # max concurrent sessions
++max_session: 2                 # initial per-process limit; raise only after FPS/load testing
+ listenport: 8010
+diff --git a/llm.py b/llm.py
+index 9be5e19..f4494f8 100644
+--- a/llm.py
++++ b/llm.py
+@@ -7,22 +7,37 @@ from utils.logger import logger
+ 
+ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
+     try:
+-        opt = avatar_session.opt
+         start = time.perf_counter()
+-        from openai import OpenAI
++        from openai import DefaultHttpxClient, OpenAI
++
++        base_url = os.getenv(
++            "LIVETALKING_LLM_BASE_URL", "http://127.0.0.1:18000/v1"
++        ).rstrip("/")
++        model = os.getenv("LIVETALKING_LLM_MODEL", "Qwen3-14B-AWQ")
+         client = OpenAI(
+-            # 如果您没有配置环境变量，请在此处用您的API Key进行替换
+-            api_key=os.getenv("DASHSCOPE_API_KEY"),
+-            # 填写DashScope SDK的base_url
+-            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
++            # vLLM does not require authentication by default, but the OpenAI
++            # client requires a non-empty value.
++            api_key=os.getenv("LIVETALKING_LLM_API_KEY", "local-vllm"),
++            base_url=base_url,
++            # This endpoint is local. Do not let HTTP(S)_PROXY route loopback
++            # traffic through the external proxy used by EdgeTTS.
++            http_client=DefaultHttpxClient(trust_env=False),
+         )
+         end = time.perf_counter()
+-        logger.info(f"llm Time init: {end-start}s,{message}")
++        logger.info(
++            f"llm Time init: {end-start}s, model={model}, "
++            f"base_url={base_url}, message={message}"
++        )
+         completion = client.chat.completions.create(
+-            model="qwen-plus",
+-            messages=[{'role': 'system', 'content': '你是一个知识助手，尽量以简短、口语化的方式输出'},
++            model=model,
++            messages=[{'role': 'system', 'content': '你是一个语音对话助手。请使用自然、简短、口语化的中文直接回答，不要输出思考过程。'},
+                     {'role': 'user', 'content': message}],
+             stream=True,
++            temperature=float(os.getenv("LIVETALKING_LLM_TEMPERATURE", "0.4")),
++            max_tokens=int(os.getenv("LIVETALKING_LLM_MAX_TOKENS", "512")),
++            # Qwen3 supports a non-thinking chat template. This prevents
++            # <think> content from being sent to TTS and spoken by the avatar.
++            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+             # 通过以下设置，在流式输出的最后一行展示token使用信息
+             stream_options={"include_usage": True}
+         )
+@@ -56,4 +71,4 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
+         
+     except Exception as e:
+         logger.exception('llm exceptiopn:')
+-        return   
+\ No newline at end of file
++        return
+diff --git a/requirements.txt b/requirements.txt
+index 03a038c..09e4786 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -53,6 +53,6 @@ dashscope
+ #onnxruntime-gpu
+ 
+ # Local ASR server (SenseVoice/FunASR) — Issue #604
+-# Optional: remove these lines if you don't need local ASR
+-#funasr
+-#modelscope
++# Enabled for the default voice-conversation scenario.
++funasr
++modelscope
+diff --git a/server/asr_server.py b/server/asr_server.py
+index 0cd84fa..755a77b 100644
+--- a/server/asr_server.py
++++ b/server/asr_server.py
+@@ -13,6 +13,8 @@
+ ###############################################################################
+ 
+ import json
++import os
++from pathlib import Path
+ import time
+ import io
+ import asyncio
+@@ -46,19 +48,37 @@ def _load_sensevoice():
+         import torch
+         from funasr import AutoModel
+ 
+-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
++        project_root = Path(__file__).resolve().parents[1]
++        local_model_dir = project_root / "models" / "asr" / "SenseVoiceSmall"
++        local_vad_dir = project_root / "models" / "asr" / "fsmn-vad"
++        model_path = os.getenv(
++            "LIVETALKING_ASR_MODEL",
++            str(local_model_dir) if local_model_dir.is_dir() else "iic/SenseVoiceSmall",
++        )
++        vad_model_path = os.getenv(
++            "LIVETALKING_VAD_MODEL",
++            str(local_vad_dir) if local_vad_dir.is_dir() else "fsmn-vad",
++        )
++        device = os.getenv("LIVETALKING_ASR_DEVICE")
++        if not device:
++            if torch.cuda.is_available():
++                # Keep GPU 0 available for the avatar model on dual-GPU servers.
++                device = "cuda:1" if torch.cuda.device_count() > 1 else "cuda:0"
++            else:
++                device = "cpu"
+         logger.info(
+             f"[ASR] Loading SenseVoiceSmall on device='{device}' "
+-            f"(first run will download ~500MB from ModelScope)..."
++            f"from '{model_path}' (VAD: '{vad_model_path}')..."
+         )
+ 
+         t0 = time.perf_counter()
+         _sensevoice_model = AutoModel(
+-            model="iic/SenseVoiceSmall",
+-            vad_model="fsmn-vad",
++            model=model_path,
++            vad_model=vad_model_path,
+             vad_kwargs={"max_single_segment_time": 30000},
+             device=device,
+-            trust_remote_code=True,
++            trust_remote_code=False,
++            disable_update=True,
+         )
+         elapsed = time.perf_counter() - t0
+         logger.info(
+diff --git a/server/routes.py b/server/routes.py
+index 8037d06..da5c619 100644
+--- a/server/routes.py
++++ b/server/routes.py
+@@ -233,7 +233,8 @@ async def admin_sessions(request):
+ async def index(request):
+     """默认首页重定向"""
+     opt = request.app.get("opt")
+-    pagename = 'index.html'
++    # The default server experience is microphone -> local ASR -> LLM -> TTS -> avatar.
++    pagename = 'webrtcapi-asr.html'
+     if opt and opt.transport == 'rtmp':
+         pagename = 'rtmpapi.html'
+     elif opt and opt.transport == 'rtcpush':
+diff --git a/web/webrtcapi-asr.html b/web/webrtcapi-asr.html
+index be43844..31db259 100644
+--- a/web/webrtcapi-asr.html
++++ b/web/webrtcapi-asr.html
+@@ -85,7 +85,7 @@
+       fetch('/human', {
+             body: JSON.stringify({
+                 text: message,
+-                type: 'echo',
++                type: 'chat',
+                 interrupt: true,
+                 sessionid: String(document.getElementById('sessionid').value),
+             }),

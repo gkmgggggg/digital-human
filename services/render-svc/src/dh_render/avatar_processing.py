@@ -43,7 +43,8 @@ async def prepare_avatar(settings: Settings, avatar_id: str, source: Path) -> No
 
 async def prepare_musetalk_avatar(settings: Settings, avatar_id: str, source: Path) -> None:
     root = Path(settings.runtime_root).resolve()
-    script = root / "avatars" / "musetalk" / "genavatar.py"
+    code_root = Path(settings.musetalk_code_root).resolve()
+    script = code_root / "avatars" / "musetalk" / "genavatar.py"
     avatars_root = root / "data" / "avatars"
     target = avatars_root / avatar_id
     if not script.is_file():
@@ -54,7 +55,9 @@ async def prepare_musetalk_avatar(settings: Settings, avatar_id: str, source: Pa
         await asyncio.to_thread(shutil.rmtree, target)
 
     process_env = os.environ.copy()
-    python_paths = [str(root), str(root / "avatars" / "musetalk" / "utils")]
+    # face_detection resolves submodules through a dynamic string import, so its
+    # parent directory has to stay importable as a top-level package.
+    python_paths = [str(code_root), str(code_root / "avatars" / "musetalk" / "utils")]
     if existing_python_path := process_env.get("PYTHONPATH"):
         python_paths.append(existing_python_path)
     process_env["PYTHONPATH"] = os.pathsep.join(python_paths)

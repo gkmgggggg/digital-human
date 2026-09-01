@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -9,6 +10,14 @@ def _positive_int(name: str, default: int) -> int:
     if value <= 0:
         raise ValueError(f"{name} must be positive")
     return value
+
+
+def _default_musetalk_code_root() -> str:
+    """Vendored LiveTalking MuseTalk runtime shipped inside this repository.
+
+    Layout: services/render-svc/{src/dh_render/config.py, vendor/livetalking}.
+    """
+    return str(Path(__file__).resolve().parents[2] / "vendor" / "livetalking")
 
 
 @dataclass(slots=True, frozen=True)
@@ -26,6 +35,7 @@ class Settings:
     backend: str = "musetalk"
     avatar_max_mb: int = 500
     avatar_prepare_timeout_s: int = 3600
+    musetalk_code_root: str = field(default_factory=_default_musetalk_code_root)
     flashhead_ckpt_dir: str = "models/SoulX-FlashHead-1_3B"
     flashhead_wav2vec_dir: str = "models/wav2vec2-base-960h"
     flashhead_model_type: str = "lite"
@@ -51,6 +61,9 @@ class Settings:
             backend=os.getenv("DH_RENDER_BACKEND", "musetalk").lower(),
             runtime_root=os.getenv("DH_RENDER_RUNTIME_ROOT", "/runtime"),
             default_avatar_id=os.getenv("DH_RENDER_DEFAULT_AVATAR_ID", "musetalk_avatar1"),
+            musetalk_code_root=os.getenv(
+                "DH_RENDER_MUSETALK_CODE_ROOT", _default_musetalk_code_root()
+            ),
             sample_rate=_positive_int("DH_RENDER_SAMPLE_RATE", 24000),
             render_sample_rate=_positive_int("DH_RENDER_INFERENCE_SAMPLE_RATE", 16000),
             fps=_positive_int("DH_RENDER_FPS", 25),
