@@ -196,6 +196,27 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 
 ## 8. 上手步骤
 
+`deploy/scripts/` 下有三个脚本承担日常操作，都要求先设置目标机地址：
+
+```bash
+export DH_DEPLOY_HOST=yj@192.168.5.17
+
+deploy/scripts/check-services.sh              # 只读：systemd、容器、健康、渲染后端一致性、GPU
+deploy/scripts/deploy.sh                      # 干跑：列出将要同步和删除的内容
+deploy/scripts/deploy.sh --apply              # 同步并重启 dh-app
+deploy/scripts/deploy.sh --apply --install-units    # 改过 deploy/systemd/*.service 时加上
+deploy/scripts/switch-render-backend.sh flashhead   # 成对切换渲染后端
+```
+
+`--install-units` 默认关闭，因为同步代码不应顺带改动 systemd 配置。它会先把目标机上现有的
+单元备份到 `~/.config/digital-human/unit-backups/<时间戳>/` 再覆盖，然后 `daemon-reload`。
+`MemoryMax` 这类 cgroup 属性 `daemon-reload` 即生效于运行中的实例，改内存上限不必重启渲染
+服务；只有 `ExecStart` 变更才需要重启，渲染服务对应 `--restart-render`。
+
+`deploy.sh` 默认只干跑，加 `--apply` 才真正执行，且删除清单非空时直接中止。这不是形式：
+`--delete` 会删掉目标机上本地没有的文件，服务器仓库目录里曾出现 `.deploy-backups/`
+（内含 `dh-admin.sqlite3`、上传素材和 `app.env`），现已加入排除表。
+
 代码和持久化数据必须分开部署。app 的生产环境设置仓库外数据库与素材目录：
 
 ```bash
@@ -240,10 +261,17 @@ test -f /home/yj/models/asr/hotwords.txt || \
   printf '# 每行格式：热词 权重\n' > /home/yj/models/asr/hotwords.txt
 ASR_PYTHON_IMAGE=zxkj/python:3.11.8-v0.0.1 \
 ASR_MODEL_DIR=/home/yj/models/asr \
+ASR_HTTP_PROXY=http://192.168.5.5:8890 \
+ASR_HTTPS_PROXY=http://192.168.5.5:8890 \
+ASR_NO_PROXY=localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com \
 docker compose up -d --build
 docker compose ps
 curl --fail http://127.0.0.1:19001/health
 ```
+
+compose 不再内置代理默认值，本机的代理地址必须像上面这样显式传入，否则构建和模型下载
+会直连外网失败。这些变量对每一次 `docker compose` 调用都要生效，也可写进不入库的
+`services/asr-svc/.env`。
 
 首次启动需要下载模型。用以下命令观察进度和诊断失败：
 
@@ -300,6 +328,13 @@ DH_TTS_ENDPOINT=http://127.0.0.1:19003
 ```bash
 docker start dh-llm-svc
 curl --fail http://127.0.0.1:18000/health
+```
+
+该容器是手工 `docker run` 创建的，参数只存在于那一次命令里。`services/llm-svc/compose.yaml`
+已按 `docker inspect` 的结果落成文件，容器如需重建请改用 Compose，用法见
+[llm-svc README](../../services/llm-svc/README.md)。
+
+```bash
 
 DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1
 DH_LLM_MODEL=Qwen3-14B-AWQ
@@ -324,6 +359,21 @@ systemctl --user daemon-reload
 systemctl --user enable --now dh-app.service
 curl --fail http://127.0.0.1:18080/health
 ```
+
+单元文件里设置了 `MemoryMax` 与 `MemorySwapMax=0`。§3 要求所有推理服务禁止参与 swap，
+容器侧靠 `mem_limit` 加相等的 `memswap_limit` 实现，systemd 托管的 app 与渲染服务此前
+没有任何限制。取值依据实测常驻内存：app 约 0.15 GB（限 6 GB），渲染单形象约 6 GB
+（限 20 GB，按 §3 建议的同时加载 ≤ 3 形象留余量）。目标机是 cgroup v2 且已向用户级
+管理器委派 `memory` 控制器，用户级单元的这两项才会真正生效——换机器前先确认：
+
+```bash
+cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers
+systemctl --user show dh-app.service -p MemoryMax -p MemorySwapMax
+```
+
+`StartLimitIntervalSec=300` 是配合 `RestartSec` 的熔断窗口。systemd 默认窗口只有 10 秒，
+渲染服务 `RestartSec=5` 时窗口内最多重启两次，永远触发不到默认的 5 次上限，权重缺失或
+CUDA 初始化失败会无限重启下去；放宽到 300 秒后才会在连续失败后进入 `failed`。
 
 ### 8.5 部署原生 render-svc
 

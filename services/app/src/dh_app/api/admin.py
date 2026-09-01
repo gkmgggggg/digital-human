@@ -214,8 +214,51 @@ async def _probe(name: str, url: str) -> dict:
         }
 
 
+# 渲染探针名 → 形象记录里的 render_backend 取值
+_RENDER_PROBE_BACKENDS = {
+    "Render · MuseTalk": "musetalk",
+    "Render · FlashHead": "flashhead",
+}
+
+
+async def _ready_avatar_counts(db: AsyncSession) -> dict[str, int]:
+    """按渲染后端统计可被选中的形象数。
+
+    两个渲染后端互斥，同一时刻只有一个在跑。未运行的那个探测为 offline 是正常状态，
+    真正要让运维看见的是影响面：有多少个已启用且就绪的形象绑定在这个后端上——
+    它们一旦被会话选中，就会连到没有监听的端口。
+    """
+    rows = await db.execute(
+        select(Resource.render_backend, func.count())
+        .where(
+            Resource.kind == "avatar",
+            Resource.enabled.is_(True),
+            Resource.processing_status == "ready",
+        )
+        .group_by(Resource.render_backend)
+    )
+    return {backend: count for backend, count in rows.all()}
+
+
+def _annotate_render_probes(probes: list[dict], counts: dict[str, int]) -> None:
+    for item in probes:
+        backend = _RENDER_PROBE_BACKENDS.get(item["name"])
+        if backend is None or item["status"] == "healthy":
+            continue
+        used = counts.get(backend, 0)
+        suffix = (
+            f"{used} 个已就绪形象绑定该后端，选中后无法建流"
+            if used
+            else "当前没有形象绑定该后端"
+        )
+        item["detail"] = f"{item['detail']} · {suffix}" if item["detail"] else suffix
+
+
 @router.get("/services")
-async def services(_principal: AdminPrincipal = Depends(require_admin)):
+async def services(
+    _principal: AdminPrincipal = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
     global _services_cache
     now = asyncio.get_running_loop().time()
     if _services_cache is not None and _services_cache[0] > now:
@@ -231,6 +274,8 @@ async def services(_principal: AdminPrincipal = Depends(require_admin)):
         ),
         _probe("RAG", f"{settings.rag_endpoint.rstrip('/')}/health"),
     )
+    probes = list(probes)
+    _annotate_render_probes(probes, await _ready_avatar_counts(db))
     result = {
         "items": [{"name": "App", "status": "healthy", "latencyMs": 0, "detail": None}, *probes]
     }

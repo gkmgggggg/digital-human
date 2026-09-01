@@ -3,6 +3,10 @@ Description=Digital Human MuseTalk render service
 Conflicts=dh-flashhead-render.service
 Wants=network-online.target
 After=network-online.target
+# 熔断窗口必须远大于 RestartSec：默认 10s 窗口配 RestartSec=5 只能容纳 2 次重启，
+# 权重缺失或 CUDA 初始化失败会导致无限重启，始终触发不到默认的 burst 上限。
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -12,6 +16,10 @@ ExecStart=%h/projects/LiveTalking/.pixi/envs/default/bin/python -m dh_render.mai
 Restart=always
 RestartSec=5
 TimeoutStopSec=15
+# 实测单形象常驻约 6 GB，docs/guides/local-server-deployment.md §3 建议同时加载的
+# 形象数 ≤ 3，因此按 3 形象留余量。超限时宁可被 OOM 杀掉重启，也不能把整机拖进 swap。
+MemoryMax=20G
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

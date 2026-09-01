@@ -4,17 +4,17 @@ services:
       context: ./runtime
       args:
         PYTHON_IMAGE: ${ASR_PYTHON_IMAGE:-python:3.11-slim-bookworm}
-        HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
-        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
-        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+        HTTP_PROXY: ${ASR_HTTP_PROXY:-}
+        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-}
+        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc}
     image: dh/funasr-runtime:1.4.3
     container_name: dh-funasr-runtime
     volumes:
       - ${ASR_MODEL_DIR:-./runtime-resources/models}:/workspace/models
     environment:
-      HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
-      HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
-      NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+      HTTP_PROXY: ${ASR_HTTP_PROXY:-}
+      HTTPS_PROXY: ${ASR_HTTPS_PROXY:-}
+      NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc}
     cpus: 8
     mem_limit: 6g
     memswap_limit: 6g
@@ -31,9 +31,9 @@ services:
       context: .
       args:
         PYTHON_IMAGE: ${ASR_PYTHON_IMAGE:-python:3.11-slim-bookworm}
-        HTTP_PROXY: ${ASR_HTTP_PROXY:-http://192.168.5.5:8890}
-        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-http://192.168.5.5:8890}
-        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc,192.168.5.0/24,registry.zxkj.com}
+        HTTP_PROXY: ${ASR_HTTP_PROXY:-}
+        HTTPS_PROXY: ${ASR_HTTPS_PROXY:-}
+        NO_PROXY: ${ASR_NO_PROXY:-localhost,127.0.0.1,funasr-runtime,asr-svc}
     image: dh/asr-svc:0.1.0
     container_name: dh-asr-svc
     environment:

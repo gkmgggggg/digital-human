@@ -23,6 +23,12 @@ cAdvisor、DCGM Exporter 等公共监控服务。
 | `dh-tts-svc` | Docker Compose | 19003 | CosyVoice TTS，使用 GPU |
 | `dh-llm-svc` | 独立 Docker 容器 | 18000 | vLLM OpenAI 兼容服务，使用 GPU |
 
+三个 systemd 单元都设置了 `MemoryMax` 与 `MemorySwapMax=0`（app 6 GB，两个渲染服务各
+20 GB），取值依据与 cgroup 委派前提见
+[本地服务器部署方案](local-server-deployment.md) §8.4。服务因超限被 OOM 杀掉时
+`journalctl --user -u <unit>` 会记录，`Restart=always` 会拉起，连续失败 300 秒后进入
+`failed` 不再重试。
+
 ### 1.1 两个渲染服务互斥
 
 `dh-render.service`（MuseTalk）与 `dh-flashhead-render.service`（FlashHead）都占用 GPU，
@@ -43,17 +49,26 @@ Conflicts=dh-render.service
 运行的 `dh-flashhead-render.service`，反之亦然。重启完一个渲染服务后，另一个不会自动恢复，
 需要显式启动——但两者仍不能同时运行。
 
-开机自启同一时刻也只能有一个。2026-09-01 核验的实际状态是：`dh-render.service` 为
-`disabled` 但正在运行，`dh-flashhead-render.service` 为 `enabled` 但未运行。也就是说当前
-在跑的实例（MuseTalk）与开机自启的实例（FlashHead）并不一致，服务器重启后默认起来的是
-FlashHead。操作前先确认现状：
+开机自启同一时刻也只能有一个，而 `Conflicts=` 只约束"同时运行"，管不到 `enabled` 状态。
+2026-09-01 早些时候核验到的就是不一致状态：MuseTalk 在跑但 `disabled`，FlashHead 未运行却
+`enabled`，服务器重启后默认后端会悄悄换掉。当日复核时两者已统一到 FlashHead
+（`active` + `enabled`，MuseTalk `inactive` + `disabled`）。操作前先确认现状：
 
 ```bash
 systemctl --user is-active dh-render.service dh-flashhead-render.service
 systemctl --user is-enabled dh-render.service dh-flashhead-render.service
 ```
 
-切换默认后端时两条命令成对执行：
+切换默认后端时 `disable` 与 `enable` 必须成对执行，漏掉前者就会重新制造上面的不一致。
+用脚本代替手工操作：
+
+```bash
+export DH_DEPLOY_HOST=yj@192.168.5.17
+deploy/scripts/switch-render-backend.sh flashhead   # 或 musetalk
+```
+
+脚本会成对处理两个单元、等待目标端口 `/health` 就绪（模型加载与 idle_loop 生成较慢，
+最长等 300 秒），并回显切换后的 active/enabled 状态。手工执行等价于：
 
 ```bash
 # 默认改为 FlashHead
@@ -96,6 +111,16 @@ ssh yj@192.168.5.17
 ```
 
 ### 2.1 一次性状态检查
+
+从开发机一条命令拿到全部状态（只读，不改变任何东西）：
+
+```bash
+export DH_DEPLOY_HOST=yj@192.168.5.17
+deploy/scripts/check-services.sh
+```
+
+除了下面这些检查项，脚本还会比对两个渲染后端的 active 与 enabled 是否一致，
+不一致时直接给出提示。等价的手工命令：
 
 ```bash
 echo "== systemd 服务 =="

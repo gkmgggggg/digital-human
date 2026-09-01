@@ -2,15 +2,28 @@
 Description=Digital Human gateway and orchestrator
 Wants=network-online.target
 After=network-online.target
+# 熔断窗口必须远大于 RestartSec，否则永远触发不了限流：
+# 默认 StartLimitIntervalSec=10s 配 RestartSec=2 只能容纳约 5 次重启，
+# 迁移失败这类必然失败的场景会一直重启下去。
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/digital-human/services/app
+# 监听地址的兜底默认值；下面的 EnvironmentFile 会覆盖同名变量。
+# 顺序不能颠倒，否则 app.env 中的 DH_HOST/DH_PORT 会被这里的默认值覆盖。
+Environment=DH_HOST=0.0.0.0
+Environment=DH_PORT=18080
 EnvironmentFile=%h/.config/digital-human/app.env
 ExecStartPre=%h/projects/digital-human/services/app/.venv/bin/alembic upgrade head
-ExecStart=%h/projects/digital-human/services/app/.venv/bin/uvicorn dh_app.main:app --host 0.0.0.0 --port 18080
+ExecStart=%h/projects/digital-human/services/app/.venv/bin/uvicorn dh_app.main:app --host ${DH_HOST} --port ${DH_PORT}
 Restart=always
 RestartSec=2
+# 实测常驻约 0.15 GB，预算按 docs/guides/local-server-deployment.md §3 的
+# SFU + 编码缓冲 ~3 GB 留一倍余量。禁止参与 swap：推理链路一旦换页延迟即崩坏。
+MemoryMax=6G
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

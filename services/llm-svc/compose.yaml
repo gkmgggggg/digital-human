@@ -1,0 +1,50 @@
+# 由服务器上手工创建的 dh-llm-svc 容器反推而来（docker inspect，2026-09-01），
+# 参数与当时运行中的实例一致，用于把启动配置从"只存在于某次 docker run"变成可复现的文件。
+#
+# 与现网实例的唯一差异是显式设置了 memswap_limit：docs/guides/local-server-deployment.md §3
+# 要求所有推理容器禁止参与 swap，asr-svc 与 tts-svc 已如此配置，这里对齐。
+services:
+  llm-svc:
+    # 现网容器记录的镜像标签是 latest，但其内部 VLLM_IMAGE_TAG 为 v0.27.1；
+    # 这里固定到具体版本，避免 latest 漂移带来不可复现的推理行为。
+    image: ${LLM_IMAGE:-vllm/vllm-openai:v0.27.1}
+    container_name: dh-llm-svc
+    # 镜像 entrypoint 为 `vllm serve`，下面是它的参数。
+    command:
+      - /model
+      - --served-model-name
+      - Qwen3-14B-AWQ
+      # 必开：人设 prompt 常驻，命中缓存后 prefill 几乎归零，是 4090D 上 TTFT 达标的关键
+      - --enable-prefix-caching
+      - --gpu-memory-utilization
+      - "0.85"
+      # 对话场景够用，越短 TTFT 越低
+      - --max-model-len
+      - "8192"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    volumes:
+      - ${LLM_MODEL_DIR:-/home/yj/models/llm/Qwen3-14B-AWQ}:/model:ro
+    ports:
+      - "18000:8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # gpu1：认知与检索，带宽不敏感型。不要用 TP=2，4090 无 NVLink。
+              device_ids: ["${LLM_GPU_DEVICE_ID:-1}"]
+              capabilities: [gpu]
+    # 单卡推理不需要大 shm，保持镜像默认；仅在启用张量并行时才需要调大。
+    shm_size: 64mb
+    mem_limit: 16g
+    memswap_limit: 16g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\""]
+      interval: 30s
+      timeout: 5s
+      start_period: 300s
+      retries: 5

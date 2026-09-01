@@ -74,9 +74,17 @@ ASR_MODEL_DIR=/home/yj/models/asr \
 docker compose up -d --build
 ```
 
-Compose 默认使用目标环境代理 `http://192.168.5.5:8890` 完成镜像构建和模型下载，
-并对 Docker 内部服务与 `192.168.5.0/24` 设置 `NO_PROXY`。如代理地址变化，可覆盖
-`ASR_HTTP_PROXY`、`ASR_HTTPS_PROXY` 和 `ASR_NO_PROXY`。
+Compose 不内置代理默认值，`NO_PROXY` 默认只包含 `localhost`、`127.0.0.1` 和两个容器
+服务名。需要经代理拉取基础镜像或下载模型的环境，用 `ASR_HTTP_PROXY`、`ASR_HTTPS_PROXY`
+和 `ASR_NO_PROXY` 显式传入。这三个变量与 `ASR_MODEL_DIR` 一样，对 `docker compose` 的
+每一次调用都要生效，建议一并写进不入库的 `services/asr-svc/.env`：
+
+```bash
+ASR_MODEL_DIR=/home/yj/models/asr
+ASR_HTTP_PROXY=http://<代理主机>:<端口>
+ASR_HTTPS_PROXY=http://<代理主机>:<端口>
+ASR_NO_PROXY=localhost,127.0.0.1,funasr-runtime,asr-svc,<内网网段>
+```
 
 停止服务（保留模型与容器数据）：
 

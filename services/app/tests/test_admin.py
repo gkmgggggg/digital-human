@@ -347,3 +347,71 @@ def test_persona_publish_changes_new_session_profile(monkeypatch, tmp_path):
         profile = asyncio.run(resolve_session_profile(None, None, None))
         assert profile.system_prompt == "你是测试接待员。"
         assert profile.welcome_message == "欢迎进入测试环境。"
+
+
+def test_annotate_render_probes_marks_impact():
+    """渲染后端离线时，detail 要说明有多少形象会因此建流失败。"""
+    from dh_app.api.admin import _annotate_render_probes
+
+    probes = [
+        {"name": "Render · MuseTalk", "status": "offline", "detail": "ConnectError"},
+        {"name": "Render · FlashHead", "status": "healthy", "detail": None},
+        {"name": "ASR", "status": "offline", "detail": "ConnectError"},
+    ]
+    _annotate_render_probes(probes, {"musetalk": 3, "flashhead": 1})
+
+    assert probes[0]["detail"] == "ConnectError · 3 个已就绪形象绑定该后端，选中后无法建流"
+    # 健康的后端不加噪音，非渲染服务不受影响
+    assert probes[1]["detail"] is None
+    assert probes[2]["detail"] == "ConnectError"
+
+
+def test_annotate_render_probes_without_bound_avatars():
+    """互斥的另一个后端没有形象绑定时，离线是预期状态，不该读起来像故障。"""
+    from dh_app.api.admin import _annotate_render_probes
+
+    probes = [{"name": "Render · FlashHead", "status": "offline", "detail": None}]
+    _annotate_render_probes(probes, {"musetalk": 2})
+
+    assert probes[0]["detail"] == "当前没有形象绑定该后端"
+
+
+def test_services_reports_render_backend_impact(monkeypatch, tmp_path):
+    """/services 端点串起健康探测与形象统计，渲染后端离线时要带上影响面。"""
+    import dh_app.api.admin as admin_module
+
+    client = _configured_client(monkeypatch, tmp_path)
+    # 开发者的 services/app/.env 可能把端点指向真实服务器，健康探测会打到线上实例，
+    # 用例结果就随对端是否在跑而变。全部改指到必然拒绝连接的地址，让 offline 是确定的。
+    unreachable = "http://127.0.0.1:1"
+    for field in (
+        "asr_endpoint",
+        "llm_endpoint",
+        "tts_endpoint",
+        "render_endpoint",
+        "flashhead_render_endpoint",
+        "rag_endpoint",
+    ):
+        monkeypatch.setattr(settings, field, unreachable)
+    monkeypatch.setattr(settings, "admin_health_timeout_s", 0.05)
+    monkeypatch.setattr(settings, "admin_health_cache_seconds", 0.0)
+    monkeypatch.setattr(admin_module, "_services_cache", None)
+
+    _login(client)
+    items = {item["name"]: item for item in client.get("/api/admin/services").json()["items"]}
+
+    # 用例之间共享同一个测试库，形象数量不固定，因此按当前库里的真实状态断言。
+    expected: dict[str, int] = {}
+    for avatar in client.get("/api/admin/avatars?pageSize=100").json()["items"]:
+        if avatar["enabled"] and avatar["processingStatus"] == "ready":
+            backend = avatar["renderBackend"]
+            expected[backend] = expected.get(backend, 0) + 1
+
+    assert items["App"]["status"] == "healthy"
+    for name, backend in (("Render · MuseTalk", "musetalk"), ("Render · FlashHead", "flashhead")):
+        assert items[name]["status"] == "offline"
+        bound = expected.get(backend, 0)
+        if bound:
+            assert f"{bound} 个已就绪形象绑定该后端" in items[name]["detail"]
+        else:
+            assert "没有形象绑定该后端" in items[name]["detail"]
