@@ -284,6 +284,9 @@ code { color: #667068; font: 500 10px var(--mono); }
 .welcome-preview small { margin-bottom: 2px; color: #969a94; }
 .persona-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 15px; }
 .persona-foot > small { color: #969a94; font-size: 9px; }
+.persona-actions { display: flex; justify-content: flex-end; gap: 4px; margin: 12px -8px -8px 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.persona-actions .button { min-height: 32px; padding: 0 8px; font-size: 10px; }
+.persona-actions .button svg { width: 14px; }
 .published-note { display: flex; align-items: center; gap: 5px; color: var(--teal); font-size: 9px; }
 .published-note svg { width: 13px; }
 

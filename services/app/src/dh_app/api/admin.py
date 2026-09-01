@@ -103,6 +103,12 @@ class PersonaCreate(BaseModel):
     welcomeMessage: str = Field(default="", max_length=500)
 
 
+class PersonaPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    systemPrompt: str | None = Field(default=None, min_length=1, max_length=12000)
+    welcomeMessage: str | None = Field(default=None, max_length=500)
+
+
 def _iso(value):
     return value.isoformat() if value else None
 
@@ -675,11 +681,28 @@ async def put_defaults(
 
 @router.get("/personas")
 async def list_personas(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, alias="pageSize", ge=1, le=100),
     _principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.scalars(select(PersonaVersion).order_by(PersonaVersion.version.desc()))).all()
-    return {"items": [_persona(row) for row in rows]}
+    total = await db.scalar(select(func.count()).select_from(PersonaVersion))
+    rows = (
+        await db.scalars(
+            select(PersonaVersion)
+            .order_by(PersonaVersion.version.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    published = await db.scalar(select(PersonaVersion).where(PersonaVersion.published.is_(True)))
+    return {
+        "page": page,
+        "pageSize": page_size,
+        "total": total or 0,
+        "published": _persona(published) if published else None,
+        "items": [_persona(row) for row in rows],
+    }
 
 
 @router.post("/personas")
@@ -701,6 +724,45 @@ async def create_persona(
     await _audit(db, principal, request, "persona.create", "persona", row.id)
     await db.commit()
     return _persona(row)
+
+
+@router.patch("/personas/{persona_id}")
+async def patch_persona(
+    persona_id: str,
+    body: PersonaPatch,
+    request: Request,
+    principal: AdminPrincipal = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(PersonaVersion, persona_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="人设版本不存在")
+    if row.published:
+        raise HTTPException(status_code=409, detail="已发布版本不可编辑，请创建新版本")
+    field_names = {"systemPrompt": "system_prompt", "welcomeMessage": "welcome_message"}
+    for field, value in body.model_dump(exclude_none=True).items():
+        setattr(row, field_names.get(field, field), value)
+    await _audit(db, principal, request, "persona.update", "persona", persona_id)
+    await db.commit()
+    return _persona(row)
+
+
+@router.delete("/personas/{persona_id}")
+async def delete_persona(
+    persona_id: str,
+    request: Request,
+    principal: AdminPrincipal = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(PersonaVersion, persona_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="人设版本不存在")
+    if row.published:
+        raise HTTPException(status_code=409, detail="已发布版本不可删除，请先发布其他版本")
+    await _audit(db, principal, request, "persona.delete", "persona", persona_id)
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True}
 
 
 @router.post("/personas/{persona_id}/publish")
@@ -1061,10 +1123,12 @@ async def delete_voice_alias(
 
 @router.get("/personas/versions")
 async def list_persona_versions_alias(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, alias="pageSize", ge=1, le=100),
     principal: AdminPrincipal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await list_personas(principal, db)
+    return await list_personas(page, page_size, principal, db)
 
 
 async def _get_resource(db: AsyncSession, resource_id: str, kind: str) -> Resource:

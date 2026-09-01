@@ -350,6 +350,85 @@ def test_persona_publish_changes_new_session_profile(monkeypatch, tmp_path):
         assert profile.welcome_message == "欢迎进入测试环境。"
 
 
+def test_persona_drafts_can_be_paginated_edited_and_deleted(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        created = []
+        for index in range(3):
+            response = client.post(
+                "/api/admin/personas",
+                headers={"X-CSRF-Token": csrf},
+                json={
+                    "name": f"分页草稿 {index}",
+                    "systemPrompt": f"你是分页测试助手 {index}。",
+                    "welcomeMessage": "欢迎测试。",
+                },
+            )
+            assert response.status_code == 200
+            created.append(response.json())
+
+        first_page = client.get("/api/admin/personas?page=1&pageSize=2").json()
+        second_page = client.get("/api/admin/personas?page=2&pageSize=2").json()
+        assert first_page["page"] == 1
+        assert first_page["pageSize"] == 2
+        assert first_page["total"] >= 3
+        assert len(first_page["items"]) == 2
+        assert not {item["id"] for item in first_page["items"]} & {
+            item["id"] for item in second_page["items"]
+        }
+        assert "published" in first_page
+
+        draft = created[-1]
+        updated = client.patch(
+            f"/api/admin/personas/{draft['id']}",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "name": "编辑后的草稿",
+                "systemPrompt": "你是编辑后的测试助手。",
+                "welcomeMessage": "编辑成功。",
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["name"] == "编辑后的草稿"
+        assert updated.json()["systemPrompt"] == "你是编辑后的测试助手。"
+
+        deleted = client.delete(
+            f"/api/admin/personas/{draft['id']}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert deleted.status_code == 200
+        assert deleted.json() == {"ok": True}
+
+
+def test_published_persona_cannot_be_edited_or_deleted(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        persona = client.post(
+            "/api/admin/personas",
+            headers={"X-CSRF-Token": csrf},
+            json={"name": "受保护版本", "systemPrompt": "不可变。", "welcomeMessage": ""},
+        ).json()
+        client.post(
+            f"/api/admin/personas/{persona['id']}/publish",
+            headers={"X-CSRF-Token": csrf},
+        )
+
+        edited = client.patch(
+            f"/api/admin/personas/{persona['id']}",
+            headers={"X-CSRF-Token": csrf},
+            json={"name": "不应生效"},
+        )
+        assert edited.status_code == 409
+        assert edited.json()["message"] == "已发布版本不可编辑，请创建新版本"
+
+        deleted = client.delete(
+            f"/api/admin/personas/{persona['id']}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert deleted.status_code == 409
+        assert deleted.json()["message"] == "已发布版本不可删除，请先发布其他版本"
+
+
 def test_annotate_render_probes_marks_impact():
     """渲染后端离线时，detail 要说明有多少形象会因此建流失败。"""
     from dh_app.api.admin import _annotate_render_probes

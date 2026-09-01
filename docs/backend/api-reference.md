@@ -99,7 +99,7 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 | 鉴权 | `/auth/login`、`/auth/logout`、`/auth/session` |
 | 总览 | `/overview`、`/services` |
 | 资源 | `/avatars`、`/voices`、`/knowledge-bases`、知识库 `/documents` |
-| 人设 | `/personas`、`/personas/versions`、`/personas/{id}/publish` |
+| 人设 | `/personas`、`/personas/versions`、`/personas/{id}`、`/personas/{id}/publish` |
 | 会话 | `/sessions`、`/sessions/{id}` |
 | 治理 | `/defaults`、`/settings`、`/jobs`、`/audit-logs` |
 
@@ -113,6 +113,11 @@ render-svc 或 tts-svc 的预览接口取回。资源对象用 `previewUrl` 给�
 变为 `ready`，失败时为 `failed/AVATAR_PREPROCESSING_FAILED`。音色和知识库资源在对应处理器
 接入前仍保持 `blocked/PROCESSOR_NOT_CONFIGURED`。非 `ready` 资源不能设为新会话默认值。
 会话文本只从升级后开始记录，默认保留 30 天；原始音视频永不落库。
+
+人设版本列表支持 `page`/`pageSize` 服务端分页，响应额外提供当前 `published` 版本，确保翻页时
+仍能展示线上生效内容。未发布草稿可通过 `PATCH /personas/{id}` 编辑名称、系统提示词和欢迎语，
+也可通过 `DELETE /personas/{id}` 永久删除。为保持版本快照语义，已发布版本不可编辑或删除；
+管理界面编辑已发布版本时会基于其内容另存新草稿，确认后再发布新版本。
 
 形象资源管理使用以下端点：
 
