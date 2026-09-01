@@ -1,0 +1,15 @@
+# Runtime configuration and environments
+.env
+.env.*
+services/app/.venv/
+
+# Persistent app state must never be copied with application source.
+services/app/data/
+services/app/*.sqlite3
+services/app/*.sqlite3-wal
+services/app/*.sqlite3-shm
+
+# Local test/build caches
+**/.pytest_cache/
+**/__pycache__/
+**/.ruff_cache/

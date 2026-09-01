@@ -196,6 +196,20 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 
 ## 8. 上手步骤
 
+代码和持久化数据必须分开部署。app 的生产环境设置仓库外数据库与素材目录：
+
+```bash
+DH_ADMIN_DATABASE_URL=sqlite+aiosqlite:////home/yj/.local/share/digital-human/dh-admin.sqlite3
+DH_ADMIN_ASSET_DIR=/home/yj/.local/share/digital-human/admin-assets
+```
+
+同步代码时必须使用仓库提供的排除文件，避免覆盖数据库、上传素材、运行时环境或密钥：
+
+```bash
+rsync -az --delete --exclude-from=deploy/rsync-excludes.txt \
+  ./ yj@192.168.5.17:/home/yj/projects/digital-human/
+```
+
 ```bash
 # 1. 配置免密（本机执行，避免每次输密码）
 ssh-copy-id yj@192.168.5.17

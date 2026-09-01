@@ -53,7 +53,15 @@ uv run python -c "from argon2 import PasswordHasher; print(PasswordHasher().hash
 开发环境另行执行 `cd web && pnpm dev:admin`，然后访问
 <http://localhost:5274/admin/>。`5273` 是对话客户端端口。生产先执行
 `pnpm --filter admin build`，再通过 app 同源地址的 `/admin/` 访问。
-SQLite 与上传资产默认写入 `services/app/data/`，生产应改为仓库外持久化路径。
+SQLite 与上传资产默认写入 `services/app/data/`，仅用于本地开发。生产必须通过
+`DH_ADMIN_DATABASE_URL` 和 `DH_ADMIN_ASSET_DIR` 改为仓库外持久化路径，避免代码同步、回滚或
+`rsync --delete` 覆盖业务数据。使用 rsync 部署仓库时传入根目录下的排除文件：
+
+```bash
+rsync -az --delete --exclude-from=deploy/rsync-excludes.txt ./ user@server:/path/to/project/
+```
+
+pytest 在导入应用前会强制使用进程独立的临时数据库与素材目录，不读取开发或生产数据库。
 
 同网段开发可使用 host ICE candidate。跨 NAT 或受限网络通过
 `DH_WEBRTC_ICE_SERVERS` 配置 STUN/TURN JSON；生产 TURN 应使用短期凭据。
