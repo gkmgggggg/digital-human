@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import queue
 import time
 from typing import ClassVar
@@ -72,11 +73,15 @@ class FakeBackend:
 
     def __init__(self, _settings: Settings) -> None:
         self.session = FakeSession()
+        self.prepared_idle_loops: list[str] = []
 
     def create_session(self, avatar_id: str, session_id: str) -> FakeSession:
         assert avatar_id == "default"
         assert session_id == "s1"
         return self.session
+
+    def prepare_idle_loop(self, avatar_id: str) -> None:
+        self.prepared_idle_loops.append(avatar_id)
 
 
 def settings(runtime_root: str = "/unused") -> Settings:
@@ -229,3 +234,41 @@ def test_settings_require_audio_video_frame_alignment() -> None:
             bitrate=2_000_000,
             port=19004,
         )
+
+
+def test_prepared_avatar_gets_an_idle_loop(tmp_path) -> None:
+    async def prepare(_config: Settings, _avatar_id: str, _source) -> None:
+        return None
+
+    app = create_app(
+        settings(str(tmp_path)),
+        backend_factory=FakeBackend,
+        avatar_preparer=prepare,
+    )
+    with TestClient(app) as client:
+        client.post(
+            "/v1/avatars/av_new/prepare?extension=.mp4",
+            content=b"avatar-video",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert app.state.backend.prepared_idle_loops == ["av_new"]
+
+
+def test_idle_loop_generation_yields_to_an_active_stream(tmp_path) -> None:
+    async def prepare(_config: Settings, _avatar_id: str, _source) -> None:
+        return None
+
+    app = create_app(
+        settings(str(tmp_path)),
+        backend_factory=FakeBackend,
+        avatar_preparer=prepare,
+    )
+    with TestClient(app) as client:
+        # 生成会重置有状态的推理管线，正在说话的会话画面会被换掉，所以必须让路。
+        app.state.capacity = asyncio.Semaphore(0)
+        client.post(
+            "/v1/avatars/av_new/prepare?extension=.mp4",
+            content=b"avatar-video",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert app.state.backend.prepared_idle_loops == []

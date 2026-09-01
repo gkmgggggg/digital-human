@@ -8,9 +8,11 @@ import queue
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,10 @@ from .config import Settings
 from .framing import EncodedFrame
 
 log = logging.getLogger(__name__)
+IDLE_LOOP_FILENAME = "idle_loop.mp4"
+IDLE_RENDER_ATTEMPTS = 3
+# 每个形象的循环占几十 MB，只留最近用过的；被弹出的帧仍被在用会话持有，不会中断播放。
+IDLE_CACHE_AVATARS = 2
 
 
 @dataclass(slots=True)
@@ -81,9 +87,13 @@ class FlashHeadBackend:
             raise RuntimeError(
                 "FlashHead audio sample rate does not match DH_RENDER_INFERENCE_SAMPLE_RATE"
             )
+        self._idle_cache: OrderedDict[str, list[np.ndarray]] = OrderedDict()
+        self._idle_failures: dict[str, int] = {}
+        self._idle_lock = threading.Lock()
         if settings.default_avatar_id not in self.avatar_ids:
             raise RuntimeError(f"FlashHead avatar does not exist: {settings.default_avatar_id}")
         log.info("SoulX-FlashHead ready with avatar %s", settings.default_avatar_id)
+        self._warm_up_idle_loops()
 
     @property
     def avatar_ids(self) -> list[str]:
@@ -99,9 +109,8 @@ class FlashHeadBackend:
         resolved_id = self.settings.default_avatar_id if avatar_id == "default" else avatar_id
         if resolved_id not in self.avatar_ids:
             raise KeyError(avatar_id)
-        avatar_path = _avatar_source(
-            Path(self.settings.runtime_root).resolve() / "data" / "avatars" / resolved_id
-        )
+        avatar_dir = Path(self.settings.runtime_root).resolve() / "data" / "avatars" / resolved_id
+        avatar_path = _avatar_source(avatar_dir)
         return NativeFlashHeadSession(
             self.settings,
             self.modules,
@@ -109,7 +118,209 @@ class FlashHeadBackend:
             self.infer_params,
             avatar_path,
             session_id,
+            idle_frames=self.cached_idle_frames(resolved_id, avatar_dir),
         )
+
+    def _warm_up_idle_loops(self) -> None:
+        """启动时把已有形象的待机循环都准备好。
+
+        生成必须发生在这里或形象预处理里，不能放到建流路径上：app 等 `session.ready`
+        只有 5 秒，而一段循环要推理二十秒以上。
+        """
+        if self.settings.flashhead_idle_seconds <= 0:
+            return
+        avatars_root = Path(self.settings.runtime_root).resolve() / "data" / "avatars"
+        if not avatars_root.is_dir():
+            return
+        # 直接扫目录而不是走 avatar_ids：后者的首项 "default" 是别名，按名字过滤会连同
+        # 真的叫 default 的形象一起漏掉。
+        for path in sorted(avatars_root.iterdir()):
+            if is_prepared_flashhead_avatar(path):
+                self.prepare_idle_loop(path.name)
+
+    def prepare_idle_loop(self, avatar_id: str) -> None:
+        """为一个形象准备待机循环。启动预热与形象预处理都走这里，两者都不受建流超时约束。"""
+        if self.settings.flashhead_idle_seconds <= 0:
+            return
+        avatar_dir = Path(self.settings.runtime_root).resolve() / "data" / "avatars" / avatar_id
+        if not avatar_dir.is_dir():
+            return
+        try:
+            self._ensure_idle_frames(avatar_id, avatar_dir, _avatar_source(avatar_dir))
+        except Exception:
+            log.exception("FlashHead idle warm-up failed for %s", avatar_id)
+
+    def cached_idle_frames(self, avatar_id: str, avatar_dir: Path) -> list[np.ndarray]:
+        """取已就绪的待机循环，没有就退回静态底图。建流路径只能走这条，不能现场推理。"""
+        target = self.settings.flashhead_idle_seconds * self.settings.fps
+        if target <= 0:
+            return []
+        with self._idle_lock:
+            cached = self._idle_cache.get(avatar_id)
+            if cached is not None:
+                self._idle_cache.move_to_end(avatar_id)
+                return cached
+            frames = self._read_idle_cache(avatar_dir / IDLE_LOOP_FILENAME, target)
+            if frames is None:
+                log.warning(
+                    "FlashHead avatar %s has no idle loop yet; falling back to a static frame",
+                    avatar_id,
+                )
+                return []
+            self._remember_idle_frames(avatar_id, frames)
+            return frames
+
+    def _ensure_idle_frames(
+        self, avatar_id: str, avatar_dir: Path, avatar_path: Path
+    ) -> list[np.ndarray]:
+        target = self.settings.flashhead_idle_seconds * self.settings.fps
+        if target <= 0:
+            return []
+        with self._idle_lock:
+            cached = self._idle_cache.get(avatar_id)
+            if cached is not None:
+                return cached
+            failures = self._idle_failures.get(avatar_id, 0)
+            if failures >= IDLE_RENDER_ATTEMPTS:
+                return []
+            cache_file = avatar_dir / IDLE_LOOP_FILENAME
+            frames = self._read_idle_cache(cache_file, target)
+            if frames is None:
+                try:
+                    frames = self._render_idle_frames(avatar_path, target)
+                except Exception:
+                    # 生成失败只回退静态底图，不连累服务启动；失败不写缓存，下次还能重试。
+                    self._idle_failures[avatar_id] = failures + 1
+                    log.exception(
+                        "could not render FlashHead idle loop for avatar %s (failure %d/%d)",
+                        avatar_id,
+                        failures + 1,
+                        IDLE_RENDER_ATTEMPTS,
+                    )
+                    return []
+                self._write_idle_cache(cache_file, frames)
+            self._remember_idle_frames(avatar_id, frames)
+            return frames
+
+    def _remember_idle_frames(self, avatar_id: str, frames: list[np.ndarray]) -> None:
+        self._idle_cache[avatar_id] = frames
+        self._idle_cache.move_to_end(avatar_id)
+        while len(self._idle_cache) > IDLE_CACHE_AVATARS:
+            self._idle_cache.popitem(last=False)
+
+    @contextmanager
+    def _eager_model(self):
+        """待机生成期间换回未编译的模型。
+
+        目标环境的 torch.compile 并不稳定：inductor 缓存反序列化和 dynamo 的 fix_vars
+        都随机失败过。待机循环是一次性离线任务，慢一点无所谓，但不该被编译问题整段废掉。
+        说话推理仍然用编译版本，性能不受影响。
+        """
+        compiled = getattr(self.pipeline, "model", None)
+        original = getattr(compiled, "_orig_mod", None)
+        if original is None:
+            yield
+            return
+        self.pipeline.model = original
+        try:
+            yield
+        finally:
+            self.pipeline.model = compiled
+
+    def _render_idle_frames(self, avatar_path: Path, target: int) -> list[np.ndarray]:
+        params = self.infer_params
+        slice_frames = params["frame_num"] - params["motion_frames_num"]
+        cached_samples = params["sample_rate"] * params["cached_audio_duration"]
+        audio_end_idx = params["cached_audio_duration"] * self.settings.fps
+        audio_start_idx = audio_end_idx - params["frame_num"]
+        silence = [0.0] * (slice_frames * params["sample_rate"] // self.settings.fps)
+        started_at = time.perf_counter()
+        self.modules.get_base_data(
+            self.pipeline,
+            cond_image_path_or_dir=str(avatar_path),
+            base_seed=self.settings.flashhead_seed,
+            use_face_crop=self.settings.flashhead_use_face_crop,
+        )
+        audio_dq: deque[float] = deque([0.0] * cached_samples, maxlen=cached_samples)
+        frames: list[np.ndarray] = []
+        with self._eager_model():
+            # 多跑一个切片：第一个切片刚从静态底图冷启动，运动还没收敛，留着会让循环接缝抖动。
+            for index in range(1 + -(-target // slice_frames)):
+                audio_dq.extend(silence)
+                embedding = self.modules.get_audio_embedding(
+                    self.pipeline,
+                    np.asarray(audio_dq, dtype=np.float32),
+                    audio_start_idx,
+                    audio_end_idx,
+                )
+                video = self.modules.run_pipeline(self.pipeline, embedding)
+                video = video[params["motion_frames_num"] :]
+                chunk = video.cpu().numpy().clip(0, 255).astype(np.uint8)[..., ::-1].copy()
+                if index == 0:
+                    continue
+                frames.extend(chunk)
+        frames = frames[:target]
+        log.info(
+            "rendered %d FlashHead idle frames from %s in %.1fs (motion=%.2f)",
+            len(frames),
+            avatar_path.name,
+            time.perf_counter() - started_at,
+            _mean_frame_delta(frames),
+        )
+        return frames
+
+    def _read_idle_cache(self, path: Path, target: int) -> list[np.ndarray] | None:
+        if not path.is_file():
+            return None
+        try:
+            with self.modules.av.open(str(path)) as container:
+                frames = [
+                    frame.to_ndarray(format="bgr24") for frame in container.decode(video=0)
+                ]
+        except Exception:  # noqa: BLE001
+            log.warning("discarding unreadable FlashHead idle cache %s", path)
+            return None
+        if len(frames) != target:
+            # 帧数不符说明 DH_RENDER_FLASHHEAD_IDLE_SECONDS 或 fps 变了，重新生成。
+            return None
+        height, width = frames[0].shape[:2]
+        if (width, height) != (int(self.infer_params["width"]), int(self.infer_params["height"])):
+            return None
+        log.info("reusing FlashHead idle loop cache %s (%d frames)", path, len(frames))
+        return frames
+
+    def _write_idle_cache(self, path: Path, frames: list[np.ndarray]) -> None:
+        staging = path.with_name(f"{path.name}.tmp")
+        try:
+            # 落地名是 idle_loop.mp4.tmp，pyav 猜不出容器，必须显式指定。
+            with self.modules.av.open(str(staging), mode="w", format="mp4") as container:
+                stream = container.add_stream("libx264", rate=self.settings.fps)
+                stream.height, stream.width = frames[0].shape[:2]
+                stream.pix_fmt = "yuv420p"
+                stream.options = {"crf": "16", "preset": "veryfast"}
+                for image in frames:
+                    container.mux(
+                        stream.encode(
+                            self.modules.av.VideoFrame.from_ndarray(image, format="bgr24")
+                        )
+                    )
+                container.mux(stream.encode())
+            staging.replace(path)
+        except Exception:
+            # 缓存写不下去只影响下次启动速度，本次会话仍然用内存里的帧。
+            log.exception("could not persist FlashHead idle loop cache %s", path)
+            staging.unlink(missing_ok=True)
+
+
+def _mean_frame_delta(frames: list[np.ndarray]) -> float:
+    """相邻帧的平均像素差。接近 0 说明模型对静音几乎不动，待机循环等同静态图。"""
+    if len(frames) < 2:
+        return 0.0
+    deltas = [
+        float(np.abs(current.astype(np.int16) - following.astype(np.int16)).mean())
+        for current, following in pairwise(frames)
+    ]
+    return sum(deltas) / len(deltas)
 
 
 def _avatar_source(avatar_dir: Path) -> Path:
@@ -129,6 +340,7 @@ class NativeFlashHeadSession:
         infer_params: dict,
         avatar_path: Path,
         session_id: str,
+        idle_frames: list[np.ndarray] | None = None,
     ) -> None:
         self.settings = settings
         self.modules = modules
@@ -162,7 +374,11 @@ class NativeFlashHeadSession:
         self._out: queue.Queue[RenderedMedia | BaseException] = queue.Queue(
             maxsize=settings.queue_size
         )
-        self._idle_frame = self._load_idle_frame()
+        self._idle_frames = list(idle_frames or ()) or [self._load_idle_frame()]
+        self._idle_index = 0
+        log.info(
+            "FlashHead session %s uses %d idle frame(s)", session_id, len(self._idle_frames)
+        )
         self._threads = [
             threading.Thread(
                 target=self._inference_loop,
@@ -355,7 +571,7 @@ class NativeFlashHeadSession:
                         utterance_id = self._current_utterance_id
                         self._speech_frames_emitted += 1
                     else:
-                        frame = self._idle_frame
+                        frame = self._next_idle_frame()
                     force_keyframe = self._force_keyframe.is_set()
                     if force_keyframe:
                         self._force_keyframe.clear()
@@ -408,6 +624,14 @@ class NativeFlashHeadSession:
                 if epoch == self._epoch and self._current_utterance_id is not None:
                     self._generated_frames.extend(frames)
 
+    def _next_idle_frame(self) -> np.ndarray:
+        """待机帧按来回镜像顺序推进，循环回到起点时不会出现方向突变。"""
+        length = len(self._idle_frames)
+        index = self._idle_index
+        self._idle_index = (index + 1) % (2 * length) if length > 1 else 0
+        turn, offset = divmod(index, length)
+        return self._idle_frames[offset if turn % 2 == 0 else length - offset - 1]
+
     def _load_idle_frame(self) -> np.ndarray:
         frame = self.modules.cv2.imread(str(self.avatar_path))
         if frame is None:
@@ -417,7 +641,7 @@ class NativeFlashHeadSession:
         return self.modules.cv2.resize(frame, (width, height))
 
     def _create_encoder(self):
-        height, width = self._idle_frame.shape[:2]
+        height, width = self._idle_frames[0].shape[:2]
         validate_encoder_size(width, height)
         codec = self.modules.av.CodecContext.create("h264_nvenc", "w")
         codec.width = width

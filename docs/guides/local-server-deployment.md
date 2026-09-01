@@ -358,6 +358,14 @@ systemctl --user enable --now dh-flashhead-render.service
 curl --fail http://127.0.0.1:19005/health
 ```
 
+`DH_RENDER_FLASHHEAD_IDLE_SECONDS` 控制待机循环时长（默认 4 秒，0 表示保持静态图）。服务启动
+时会用静音音频为默认形象推理出这段循环并写入形象目录的 `idle_loop.mp4`，因此启动比以前慢一些；
+其余形象在首次建流时生成，该次建流也会相应变慢。之后同一形象直接复用缓存，待机播放不再占 GPU。
+启动期生成同时承担 TorchDynamo 首次编译——放到会话线程里首次编译会触发 torch 2.7.1 在
+Python 3.10 上的 `fix_vars` 竞态（`InternalTorchDynamoError: local variable 'allnames'`），
+待机循环会整段失败并退回静态图。改动这个值或 `DH_RENDER_FPS` 后旧缓存会自动作废重算，
+磁盘紧张时可以直接删除 `idle_loop.mp4`。
+
 在 app 环境中用 `DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005` 配置路由。FlashHead
 实例和 MuseTalk 实例可以独立启停；但同卡同时常驻的显存与并发尚未实测，启用前必须检查
 GPU 余量。

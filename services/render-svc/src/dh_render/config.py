@@ -31,6 +31,7 @@ class Settings:
     flashhead_model_type: str = "lite"
     flashhead_seed: int = 9999
     flashhead_use_face_crop: bool = False
+    flashhead_idle_seconds: int = 4
 
     def __post_init__(self) -> None:
         if self.sample_rate % self.fps:
@@ -41,6 +42,8 @@ class Settings:
             raise ValueError("DH_RENDER_FPS must divide the 50 Hz MuseTalk audio cadence")
         if self.backend == "flashhead" and self.max_concurrency != 1:
             raise ValueError("FlashHead adapter currently requires DH_RENDER_MAX_CONCURRENCY=1")
+        if self.flashhead_idle_seconds < 0:
+            raise ValueError("DH_RENDER_FLASHHEAD_IDLE_SECONDS must not be negative")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -72,4 +75,7 @@ class Settings:
                 "DH_RENDER_FLASHHEAD_USE_FACE_CROP", "false"
             ).lower()
             in {"1", "true", "yes"},
+            flashhead_idle_seconds=int(
+                os.getenv("DH_RENDER_FLASHHEAD_IDLE_SECONDS", "4")
+            ),
         )

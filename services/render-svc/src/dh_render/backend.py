@@ -45,6 +45,8 @@ class RendererBackend(Protocol):
 
     def create_session(self, avatar_id: str, session_id: str) -> RenderSession: ...
 
+    def prepare_idle_loop(self, avatar_id: str) -> None: ...
+
 
 @dataclass(slots=True, frozen=True)
 class RenderedMedia:
@@ -144,6 +146,9 @@ class MuseTalkBackend:
             avatar,
             session_id,
         )
+
+    def prepare_idle_loop(self, avatar_id: str) -> None:
+        """MuseTalk 的待机帧直接取自素材视频帧序列，不需要预生成。"""
 
 
 class NativeMuseTalkSession:

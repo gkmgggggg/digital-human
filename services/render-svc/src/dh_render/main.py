@@ -187,6 +187,20 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)[-2000:]) from exc
         finally:
             await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+        # 待机循环只能在这里或启动时生成：建流路径等不起一次完整推理。生成会重置有状态的
+        # 推理管线，所以必须占住渲染额度；有会话在跑就跳过，留给下次启动，绝不打断它。
+        backend: RendererBackend = request.app.state.backend
+        capacity: asyncio.Semaphore = request.app.state.capacity
+        if capacity.locked():
+            log.info(
+                "skipping idle loop for %s: a render stream is active", avatar_id
+            )
+        else:
+            await capacity.acquire()
+            try:
+                await asyncio.to_thread(backend.prepare_idle_loop, avatar_id)
+            finally:
+                capacity.release()
         return {"avatarId": avatar_id, "status": "ready"}
 
     return app

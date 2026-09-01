@@ -1,7 +1,7 @@
 # 本地服务器服务检查与启停手册
 
 > 状态：维护中  
-> 最后核验：2026-08-31  
+> 最后核验：2026-09-01  
 > 目标机器：`yj@192.168.5.17`（主机名 `mj`）
 
 本文用于检查、停止、启动和重启数字人开发验证环境。部署与资源规划见
@@ -11,7 +11,7 @@ cAdvisor、DCGM Exporter 等公共监控服务。
 
 ## 1. 当前服务清单
 
-下表是 2026-08-31 的核验结果。每次操作前仍应执行第 2 节重新检查，因为运行状态可能变化。
+下表是 2026-09-01 的核验结果。每次操作前仍应执行第 2 节重新检查，因为运行状态可能变化。
 
 | 服务 | 托管方式 | 宿主机端口 | 说明 |
 |---|---|---:|---|
@@ -39,8 +39,21 @@ Conflicts=dh-render.service
 因此 `systemctl --user start` 其中一个时，systemd 会自动停止另一个，不需要手工先停。
 被 systemd 主动停止的一方不会被 `Restart=always` 拉回。
 
-开机自启同一时刻也只能有一个：当前 `dh-render.service` 为 `enabled`，
-`dh-flashhead-render.service` 为 `disabled`。切换默认后端时两条命令成对执行：
+`restart` 同样触发 `Conflicts=`：`systemctl --user restart dh-render.service` 会连带停止正在
+运行的 `dh-flashhead-render.service`，反之亦然。重启完一个渲染服务后，另一个不会自动恢复，
+需要显式启动——但两者仍不能同时运行。
+
+开机自启同一时刻也只能有一个。2026-09-01 核验的实际状态是：`dh-render.service` 为
+`disabled` 但正在运行，`dh-flashhead-render.service` 为 `enabled` 但未运行。也就是说当前
+在跑的实例（MuseTalk）与开机自启的实例（FlashHead）并不一致，服务器重启后默认起来的是
+FlashHead。操作前先确认现状：
+
+```bash
+systemctl --user is-active dh-render.service dh-flashhead-render.service
+systemctl --user is-enabled dh-render.service dh-flashhead-render.service
+```
+
+切换默认后端时两条命令成对执行：
 
 ```bash
 # 默认改为 FlashHead
@@ -52,14 +65,27 @@ systemctl --user disable dh-flashhead-render.service
 systemctl --user enable --now dh-render.service
 ```
 
-切换后需确认 `services/app` 的 `DH_RENDER_BACKEND` 及对应端点配置指向正在运行的那个后端，
-否则网关会把请求转发到已停止的端口。
+app 侧没有全局后端开关。`~/.config/digital-human/app.env` 同时配置两个端点：
+
+```bash
+DH_RENDER_ENDPOINT=http://127.0.0.1:19004
+DH_FLASHHEAD_RENDER_ENDPOINT=http://127.0.0.1:19005
+```
+
+实际走哪个端点由会话所选**形象**的 `renderBackend` 字段决定（见
+`services/app/src/dh_app/config.py` 的 `render_endpoint_for()`）。因此只启动了 MuseTalk 时，
+选中 FlashHead 形象的会话会连不到 19005，反之亦然。切换后端后要同时确认管理后台里
+新建会话使用的形象与正在运行的渲染服务是同一后端。
 
 相关目录：
 
 - ASR Compose：`/home/yj/projects/digital-human/services/asr-svc`
 - TTS Compose：`/home/yj/projects/digital-human/services/tts-svc`
+- 渲染服务代码（两个后端共用）：`/home/yj/projects/digital-human/services/render-svc/src`
+- MuseTalk 运行时：`~/projects/LiveTalking`（`.pixi/envs/default/bin/python`）
+- FlashHead 运行时：`~/projects/SoulX-FlashHead`（`.venv/bin/python`）
 - systemd 用户单元：`~/.config/systemd/user/`
+- 服务环境变量：`~/.config/digital-human/`（`app.env`、`render.env`、`flashhead-render.env`）
 
 ## 2. 登录并检查
 
@@ -178,9 +204,10 @@ docker compose start
 cd /home/yj/projects/digital-human/services/tts-svc
 docker compose start
 
-# 3. 启动 LLM 和 render
+# 3. 启动 LLM 和 render（渲染后端二选一，见 1.1 节）
 docker start dh-llm-svc
-systemctl --user start dh-render.service
+systemctl --user start dh-render.service              # MuseTalk，19004
+# systemctl --user start dh-flashhead-render.service  # FlashHead，19005
 
 # 4. 等待下游健康；每个服务最多等待 5 分钟
 check_health() {
@@ -200,6 +227,7 @@ check_health() {
   return 1
 }
 
+# 渲染端口跟随上一步启动的后端：MuseTalk 用 19004，FlashHead 换成 19005
 for port in 18000 19001 19003 19004; do
   check_health "$port" || exit 1
 done
@@ -212,9 +240,11 @@ curl --fail http://127.0.0.1:18080/health
 如果之前执行过 `disable`，希望恢复 systemd 自启时使用：
 
 ```bash
-systemctl --user enable --now dh-render.service
+systemctl --user enable --now dh-render.service   # 或 dh-flashhead-render.service
 systemctl --user enable --now dh-app.service
 ```
+
+两个渲染单元不要同时 `enable`；`enable` 另一个前先 `disable` 当前那个，命令见 1.1 节。
 
 `docker compose start` 只适用于已有容器。若容器曾被 `down` 移除，应根据
 [部署方案](local-server-deployment.md)中的环境变量和构建步骤执行 `docker compose up -d`，
@@ -225,9 +255,12 @@ systemctl --user enable --now dh-app.service
 ### 5.1 重启单个服务
 
 ```bash
-# app 或 render
+# app
 systemctl --user restart dh-app.service
-systemctl --user restart dh-render.service
+
+# 渲染：只重启当前在用的那个，重启会连带停止另一个（见 1.1 节）
+systemctl --user restart dh-render.service            # MuseTalk，19004
+systemctl --user restart dh-flashhead-render.service  # FlashHead，19005
 
 # LLM
 docker restart dh-llm-svc
@@ -241,9 +274,57 @@ cd /home/yj/projects/digital-human/services/tts-svc
 docker compose restart
 ```
 
-重启后必须检查对应 `/health`，不要只根据进程或容器显示 `running` 判断服务已就绪。
+重启后必须检查对应 `/health`（渲染服务是 19004 或 19005），不要只根据进程或容器显示
+`running` 判断服务已就绪。两个渲染服务加载模型各需数秒，`/health` 返回 `HTTP 200` 才算就绪。
 
-### 5.2 重启整套服务
+### 5.2 更新渲染服务代码后重启
+
+两个渲染服务共用仓库里的同一份 `services/render-svc/src`（各自 env 的 `PYTHONPATH` 都指向
+它），只是跑在不同的 Python/CUDA 环境里。改动 `dh_render` 后先同步代码，再重启对应服务。
+
+在开发机的仓库根目录同步，只同步 render-svc，避免影响 app 的代码与仓库外持久化数据：
+
+```bash
+# 先 dry-run（-n）确认改动清单
+rsync -azn --delete --itemize-changes \
+  --exclude '__pycache__/' --exclude '.pytest_cache/' \
+  --exclude '.ruff_cache/' --exclude '.venv/' \
+  services/render-svc/ \
+  yj@192.168.5.17:/home/yj/projects/digital-human/services/render-svc/
+
+# 确认无误后去掉 -n 实际执行
+rsync -az --delete --itemize-changes \
+  --exclude '__pycache__/' --exclude '.pytest_cache/' \
+  --exclude '.ruff_cache/' --exclude '.venv/' \
+  services/render-svc/ \
+  yj@192.168.5.17:/home/yj/projects/digital-human/services/render-svc/
+```
+
+需要连同 app、web 一起更新时，改用[部署方案](local-server-deployment.md)第 8 节的
+`--exclude-from=deploy/rsync-excludes.txt` 全仓库同步命令；只改渲染服务时不要用它。
+
+同步后重启并确认健康：
+
+```bash
+# MuseTalk
+ssh yj@192.168.5.17 'systemctl --user restart dh-render.service'
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19004/health'
+
+# FlashHead
+ssh yj@192.168.5.17 'systemctl --user restart dh-flashhead-render.service'
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19005/health'
+```
+
+只改渲染代码时不必重启 `dh-app.service`；改了跨进程契约（framing、PTS、采样率、HTTP 协议）
+才需要两端一起更新并重启。
+
+修改 `~/.config/digital-human/render.env` 或 `flashhead-render.env` 的内容后，直接 `restart`
+即可重新读取 `EnvironmentFile`，不需要 `daemon-reload`；只有改动 `~/.config/systemd/user/`
+下的 `.service` 单元文件本身才要先 `systemctl --user daemon-reload`。新增的
+`DH_RENDER_*` 变量要同步到服务器上对应的 env 文件，仓库里的
+`deploy/systemd/render.env.example` 和 `flashhead-render.env.example` 只是模板，不会自动生效。
+
+### 5.3 重启整套服务
 
 整套重启应执行第 3 节的“安全停止”，再执行第 4 节的“启动全部服务”。这样能保持
 入口最后启动，并清理旧会话、媒体队列和 GPU 推理进程。
@@ -274,14 +355,25 @@ journalctl --user -u dh-app.service -u dh-render.service \
 ```bash
 systemctl --user daemon-reload
 systemctl --user restart dh-render.service dh-app.service
+# FlashHead 实例把 dh-render.service 换成 dh-flashhead-render.service
 ```
+
+`Restart=always` 会在崩溃后每 5 秒拉起进程，日志里反复出现同一段 traceback 说明是启动失败
+循环而不是偶发异常，此时看第一次失败的完整堆栈。
+
+### 会话或形象预处理连不上渲染服务
+
+先确认想用的后端确实在运行：`19004` 对应 MuseTalk，`19005` 对应 FlashHead，同一时刻只有
+一个会返回 `HTTP 200`。app 按形象的 `renderBackend` 选择端点（见 1.1 节），所以选中
+FlashHead 形象但只启动了 MuseTalk 时，会话建立和形象预处理都会失败在连接 `19005` 上。
+处理办法是改用与当前运行后端一致的形象，或按 1.1 节切换渲染服务。
 
 ### GPU 显存没有释放
 
 ```bash
 nvidia-smi
 docker ps --filter 'name=dh-'
-systemctl --user is-active dh-render.service
+systemctl --user is-active dh-render.service dh-flashhead-render.service
 ```
 
 先确认仍占用显存的 PID 和服务归属。共享服务器上可能有其他用户的 GPU 任务；不要使用
@@ -293,7 +385,7 @@ systemctl --user is-active dh-render.service
 
 ```bash
 docker stop dh-llm-svc dh-tts-svc
-systemctl --user stop dh-render.service
+systemctl --user stop dh-render.service dh-flashhead-render.service
 ```
 
 ASR 当前使用 CPU。如 app 继续运行，其相关请求会因下游不可用而失败，因此长期释放 GPU
