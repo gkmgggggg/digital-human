@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import queue
 import re
 import shutil
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import FileResponse
 
 from .avatar_processing import prepare_avatar
 from .backend import MuseTalkBackend, RendererBackend, RenderSession
@@ -146,6 +148,21 @@ def create_app(
             )
         }
 
+    @app.get("/v1/avatars/{avatar_id}/preview")
+    async def avatar_preview(avatar_id: str, request: Request) -> FileResponse:
+        """回放形象的静态参考图，供上游预览本服务自带的内置形象。"""
+        if not AVATAR_ID_PATTERN.fullmatch(avatar_id):
+            raise HTTPException(status_code=422, detail="invalid avatar_id")
+        backend: RendererBackend = request.app.state.backend
+        path = await asyncio.to_thread(backend.preview_path, avatar_id)
+        if path is None or not await asyncio.to_thread(path.is_file):
+            raise HTTPException(status_code=404, detail=f"avatar {avatar_id!r} has no preview")
+        return FileResponse(
+            path,
+            media_type=_preview_media_type(path),
+            headers={"cache-control": "no-store"},
+        )
+
     @app.post("/v1/avatars/{avatar_id}/prepare")
     async def prepare_avatar_asset(
         avatar_id: str,
@@ -204,6 +221,11 @@ def create_app(
         return {"avatarId": avatar_id, "status": "ready"}
 
     return app
+
+
+def _preview_media_type(path: Path) -> str:
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed if guessed and guessed.startswith("image/") else "application/octet-stream"
 
 
 def _backend_factory(backend: str) -> BackendFactory:

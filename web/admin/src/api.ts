@@ -29,6 +29,7 @@ export interface ResourceItem {
   authorized: boolean
   renderBackend: 'musetalk' | 'flashhead' | null
   previewUrl: string | null
+  previewMimeType: string | null
   createdAt: string
   updatedAt: string
 }

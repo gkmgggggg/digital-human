@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import time
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -70,10 +71,14 @@ class FakeSession:
 
 class FakeBackend:
     avatar_ids: ClassVar[list[str]] = ["default"]
+    preview: ClassVar[Path | None] = None
 
     def __init__(self, _settings: Settings) -> None:
         self.session = FakeSession()
         self.prepared_idle_loops: list[str] = []
+
+    def preview_path(self, avatar_id: str) -> Path | None:
+        return self.preview if avatar_id in self.avatar_ids else None
 
     def create_session(self, avatar_id: str, session_id: str) -> FakeSession:
         assert avatar_id == "default"
@@ -272,3 +277,30 @@ def test_idle_loop_generation_yields_to_an_active_stream(tmp_path) -> None:
             headers={"Content-Type": "application/octet-stream"},
         )
         assert app.state.backend.prepared_idle_loops == []
+
+
+def test_avatar_preview_returns_reference_frame(tmp_path):
+    frame = tmp_path / "00000000.png"
+    frame.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    class PreviewBackend(FakeBackend):
+        preview: ClassVar[Path | None] = frame
+
+    with TestClient(create_app(settings(), backend_factory=PreviewBackend)) as client:
+        response = client.get("/v1/avatars/default/preview")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("image/")
+        assert response.content == b"\x89PNG\r\n\x1a\n"
+
+
+def test_avatar_preview_rejects_unknown_and_missing_assets(tmp_path):
+    class MissingBackend(FakeBackend):
+        preview: ClassVar[Path | None] = tmp_path / "absent.png"
+
+    with TestClient(create_app(settings(), backend_factory=MissingBackend)) as client:
+        assert client.get("/v1/avatars/bad.id/preview").status_code == 422
+        # 形象存在但预处理产物缺帧时必须是 404，不能把磁盘状态暴露成 500。
+        assert client.get("/v1/avatars/default/preview").status_code == 404
+
+    with TestClient(create_app(settings(), backend_factory=FakeBackend)) as client:
+        assert client.get("/v1/avatars/unknown/preview").status_code == 404

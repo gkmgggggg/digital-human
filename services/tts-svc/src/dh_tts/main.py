@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import mimetypes
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.responses import StreamingResponse
+from starlette.responses import FileResponse, StreamingResponse
 
 from .backend import CosyVoiceBackend, TTSBackend
 from .config import Settings
@@ -146,6 +148,21 @@ def create_app(
             headers={"cache-control": "no-store", "x-accel-buffering": "no"},
         )
 
+    @app.get("/v1/voices/{voice_id}/preview")
+    async def voice_preview(voice_id: str, request: Request) -> FileResponse:
+        """回放音色的参考音频，供上游试听本服务自带的内置音色。"""
+        backend: TTSBackend = request.app.state.backend
+        if voice_id not in backend.voices:
+            raise HTTPException(404, f"unknown voiceId {voice_id!r}")
+        path = backend.preview_path(voice_id)
+        if path is None or not await asyncio.to_thread(path.is_file):
+            raise HTTPException(404, f"voice {voice_id!r} has no preview asset")
+        return FileResponse(
+            path,
+            media_type=_preview_media_type(path),
+            headers={"cache-control": "no-store"},
+        )
+
     @app.post("/v1/abort")
     async def abort(payload: AbortRequest) -> dict[str, bool]:
         return {
@@ -153,6 +170,11 @@ def create_app(
         }
 
     return app
+
+
+def _preview_media_type(path: Path) -> str:
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed if guessed and guessed.startswith("audio/") else "application/octet-stream"
 
 
 async def _stream_pcm(

@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import aiofiles
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,11 @@ from ..admin.auth import (
     verify_password,
 )
 from ..admin.avatar_processor import avatar_processor
+from ..admin.builtin_assets import (
+    BUILTIN_PREVIEW_MIME,
+    BuiltinPreviewError,
+    fetch_builtin_preview,
+)
 from ..admin.database import get_db
 from ..admin.models import (
     AuditLog,
@@ -102,7 +107,21 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
+def _preview(row: Resource) -> tuple[str | None, str | None]:
+    """预览地址与其 MIME 大类。
+
+    上传的资源直接回放本地原文件；内置资源自己不持有文件，素材归推理服务所有，
+    只能在取回时才知道确切格式，所以这里先给出大类，由前端据此选择播放控件。
+    """
+    if row.file_path:
+        return f"/api/admin/assets/{row.id}/content", row.mime_type
+    if row.external and row.processing_status == "ready" and row.kind in BUILTIN_PREVIEW_MIME:
+        return f"/api/admin/assets/{row.id}/content", f"{BUILTIN_PREVIEW_MIME[row.kind]}*"
+    return None, None
+
+
 def _resource(row: Resource) -> dict:
+    preview_url, preview_mime = _preview(row)
     return {
         "id": row.id,
         "kind": row.kind,
@@ -121,7 +140,8 @@ def _resource(row: Resource) -> dict:
         "referenceText": row.reference_text,
         "authorized": row.authorized,
         "renderBackend": row.render_backend if row.kind == "avatar" else None,
-        "previewUrl": f"/api/admin/assets/{row.id}/content" if row.file_path else None,
+        "previewUrl": preview_url,
+        "previewMimeType": preview_mime,
         "createdAt": _iso(row.created_at),
         "updatedAt": _iso(row.updated_at),
     }
@@ -582,8 +602,10 @@ async def asset_content(
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(Resource, resource_id)
-    if row is None or row.deleted_at is not None or not row.file_path:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(status_code=404, detail="文件不存在")
+    if not row.file_path:
+        return await _builtin_asset_content(row)
     path = Path(row.file_path).resolve()
     root = Path(settings.admin_asset_dir).resolve()
     if root not in path.parents or not path.is_file():
@@ -593,6 +615,24 @@ async def asset_content(
         media_type=row.mime_type,
         filename=row.file_name,
         headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"},
+    )
+
+
+async def _builtin_asset_content(row: Resource) -> Response:
+    if not row.external or row.processing_status != "ready":
+        raise HTTPException(status_code=404, detail="文件不存在")
+    try:
+        payload, media_type = await fetch_builtin_preview(row.kind, row.id, row.render_backend)
+    except BuiltinPreviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(
+        payload,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            "Cache-Control": "no-store",
+        },
     )
 
 

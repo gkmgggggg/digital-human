@@ -22,6 +22,7 @@ const avatar = {
   authorized: false,
   renderBackend: 'musetalk',
   previewUrl: '/api/admin/assets/av_demo/content',
+  previewMimeType: 'video/mp4',
   createdAt: '2026-08-28T08:00:00Z',
   updatedAt: '2026-08-28T08:00:00Z',
 }
@@ -116,5 +117,30 @@ describe('avatar resources page', () => {
       }),
     ))
     expect(await screen.findByText('新名称')).toBeVisible()
+  })
+  it('previews a built-in resource whose asset lives in the inference service', async () => {
+    const builtin = {
+      ...avatar,
+      id: 'default',
+      name: '默认形象',
+      external: true,
+      processingStatus: 'ready',
+      processingCode: null,
+      fileName: null,
+      mimeType: null,
+      fileSize: null,
+      previewUrl: '/api/admin/assets/default/content',
+      previewMimeType: 'image/*',
+    }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ page: 1, pageSize: 20, total: 1, items: [builtin] }),
+    )
+    renderPage()
+
+    const trigger = await screen.findByRole('button', { name: '预览默认形象' })
+    expect(trigger).not.toBeDisabled()
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole('dialog', { name: '默认形象' })
+    expect(dialog.querySelector('img')).toHaveAttribute('src', builtin.previewUrl)
   })
 })

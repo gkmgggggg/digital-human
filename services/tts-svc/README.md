@@ -1,7 +1,8 @@
 # tts-svc
 
 基于 CosyVoice 2 的流式 TTS 服务，实现 app 所需的
-[`/v1/tts/stream`](../../shared/schemas/inference-http-protocol.md) 和 `/v1/abort`。
+[`/v1/tts/stream`](../../shared/schemas/inference-http-protocol.md)、`/v1/abort`
+和管理面的 `GET /v1/voices/{voice_id}/preview`（回放音色参考音频）。
 服务输出 24kHz、单声道、s16le 原始 PCM，不封装 WAV 头。
 
 ## 服务器要求

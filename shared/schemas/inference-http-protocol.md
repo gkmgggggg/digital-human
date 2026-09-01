@@ -1,4 +1,4 @@
-# 推理服务流协议 v0.4
+# 推理服务流协议 v0.5
 
 > 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -16,8 +16,10 @@
 | LLM | `POST` | `/v1/chat/completions` | OpenAI 兼容 JSON | OpenAI 兼容 SSE |
 | LLM | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | TTS | `POST` | `/v1/tts/stream` | JSON | 原始 PCM 字节流 |
+| TTS | `GET` | `/v1/voices/{voice_id}/preview` | 无 | 参考音频文件 |
 | TTS | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | render | `WS` | `/v1/render/stream` | JSON 控制 + 二进制 PCM | JSON 事件 + 二进制音视频记录 |
+| render | `GET` | `/v1/avatars/{avatar_id}/preview` | 无 | 参考图片文件 |
 | render | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 
 路径表以默认配置的最终 URL 表示。LLM 客户端实际使用配置基址加 `/chat/completions` 或 `/abort`；默认基址以 `/v1` 结尾。
@@ -110,6 +112,12 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 
 请求包含 `Accept: application/octet-stream`。响应为 24kHz、单声道、s16le PCM；HTTP chunk 只用于传输，不表示音频帧边界。完整流字节数必须为偶数。
 
+### `GET /v1/voices/{voice_id}/preview`
+
+回放音色的参考音频，供 Admin 试听 TTS 服务自带的内置音色。响应是 `audio/*` 文件，
+`Content-Type` 由实际素材决定。音色未注册、或注册了但没有本地素材（SFT 音色、配置漂移）
+一律返回 404，不返回 5xx。这是低频的管理面接口，不参与实时链路。
+
 ### `POST /v1/abort`
 
 ```json
@@ -139,6 +147,13 @@ LiveTalking MuseTalk v1.5 预处理器，生成 `full_imgs/`、`mask/`、`coords
 
 请求可长时间运行，但不得阻塞已有 WebSocket 媒体协程。app 必须在后台任务中调用，并将
 失败或超时回写为资源 `failed`，不能把不完整目录标记为 `ready`。
+
+### `GET /v1/avatars/{avatar_id}/preview`
+
+回放形象的静态参考图，供 Admin 预览 render 服务自带的内置形象。MuseTalk 返回预处理产物
+`full_imgs/` 的首帧，FlashHead 返回 manifest 指向的参考图；`avatar_id` 可用 `default`
+别名指代该实例配置的默认形象。响应是 `image/*` 文件。形象不存在或产物缺帧返回 404，
+`avatar_id` 不合法返回 422。这是低频的管理面接口，不参与实时链路。
 
 ### `WS /v1/render/stream`
 

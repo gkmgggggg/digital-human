@@ -1,8 +1,8 @@
 # 后端接口参考
 
 > 状态：当前实现基线<br>
-> 版本：app v0.2.0 / 浏览器传输 v0.6 / 推理流协议 v0.4<br>
-> 最后复核：2026-08-28<br>
+> 版本：app v0.2.0 / 浏览器传输 v0.6 / 推理流协议 v0.5<br>
+> 最后复核：2026-09-01<br>
 > 实现：`services/app/src/dh_app/`
 
 本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket/WebRTC 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
@@ -54,8 +54,10 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | LLM | `POST` | `/v1/chat/completions` | JSON → OpenAI SSE token 流 |
 | LLM | `POST` | `/v1/abort` | 取消请求 |
 | TTS | `POST` | `/v1/tts/stream` | JSON → PCM 字节流 |
+| TTS | `GET` | `/v1/voices/{voice_id}/preview` | 参考音频文件（管理面） |
 | TTS | `POST` | `/v1/abort` | 取消请求 |
 | render | `WS` | `/v1/render/stream` | 发言控制/PCM ↔ 持续 PCM/H.264 媒体流 |
+| render | `GET` | `/v1/avatars/{avatar_id}/preview` | 参考图片文件（管理面） |
 | render | `POST` | `/v1/abort` | 取消请求 |
 
 路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
@@ -103,6 +105,10 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 
 列表响应使用 `page`、`pageSize`、`total`、`items`，`pageSize` 最大为 100。形象、音色和
 文档上传使用 multipart；源文件预览由鉴权端点 `/assets/{resource_id}/content` 提供。
+内置资源（`external=true`）自己不持有文件，素材归推理服务所有：同一端点会回源到
+render-svc 或 tts-svc 的预览接口取回。资源对象用 `previewUrl` 给出预览地址、
+`previewMimeType` 给出 MIME；上传资源是原文件的确切类型，内置资源只能给到 `image/*`
+或 `audio/*` 大类，确切格式由回源响应决定。知识库没有可回放素材，两个字段都为 `null`。
 形象上传后进入 `processing`，app 后台任务调用 render-svc 完成 MuseTalk 预处理；成功后自动
 变为 `ready`，失败时为 `failed/AVATAR_PREPROCESSING_FAILED`。音色和知识库资源在对应处理器
 接入前仍保持 `blocked/PROCESSOR_NOT_CONFIGURED`。非 `ready` 资源不能设为新会话默认值。
@@ -116,7 +122,7 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 | `POST` | `/avatars` | multipart 上传素材并创建形象；字段为 `name`、`description`、`renderBackend`、`file` |
 | `PATCH` | `/avatars/{resource_id}` | 修改 `name`、`description` 或 `enabled`；默认形象不可停用 |
 | `DELETE` | `/avatars/{resource_id}` | 软删除非内置、非默认形象，并立即从列表及预览端点隐藏 |
-| `GET` | `/assets/{resource_id}/content` | 以原 MIME 类型鉴权返回图片或视频，用于后台内预览 |
+| `GET` | `/assets/{resource_id}/content` | 以原 MIME 类型鉴权返回图片或视频，用于后台内预览；内置资源回源下游取回素材，下游不可用返回 503，下游无此素材返回 404 |
 
 ## 4. 控制 WebSocket
 
@@ -656,7 +662,13 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 
 请求头包含 `Accept: application/octet-stream`。响应是 24kHz、单声道、s16le 原始 PCM 字节流。HTTP chunk 边界没有业务含义，app 会拼接奇数字节边界；流最终总长度必须是偶数，否则视为无效 PCM。
 
-### 9.2 `POST /v1/abort`
+### 9.2 `GET /v1/voices/{voice_id}/preview`
+
+回放音色的参考音频，供 Admin 试听 TTS 服务自带的内置音色。响应是 `audio/*` 文件，
+`Content-Type` 由实际素材决定；zero-shot 音色回放其 `promptWav`。音色未注册、或注册了
+但没有本地素材（SFT 音色、配置漂移）一律返回 404。低频管理面接口，不参与实时链路。
+
+### 9.3 `POST /v1/abort`
 
 ```json
 {
@@ -705,9 +717,16 @@ app 解析器支持媒体记录跨 WebSocket message 拆包和粘包。单帧 pa
 
 `pts_us` 是 render 会话的绝对媒体时间。正常发言输出完成后返回 `speech.ended` 和最终音频
 PTS，但视频继续输出。流内 `speech.interrupt` 返回 `speech.interrupted` 确认；打断后连接保留，
-下一视频帧强制为 IDR。完整控制消息定义见推理流协议 v0.4。
+下一视频帧强制为 IDR。完整控制消息定义见推理流协议 v0.5。
 
-### 10.2 `POST /v1/abort`
+### 10.2 `GET /v1/avatars/{avatar_id}/preview`
+
+回放形象的静态参考图，供 Admin 预览 render 服务自带的内置形象。MuseTalk 返回预处理产物
+`full_imgs/` 的首帧，FlashHead 返回 manifest 指向的参考图；`avatar_id` 可用 `default`
+别名指代该实例配置的默认形象。响应是 `image/*` 文件。形象不存在或产物缺帧返回 404，
+`avatar_id` 不合法返回 422。低频管理面接口，不参与实时链路。
+
+### 10.3 `POST /v1/abort`
 
 ```json
 {

@@ -17,6 +17,8 @@ class TTSBackend(Protocol):
 
     def synthesize(self, text: str, voice_id: str) -> Iterator[bytes]: ...
 
+    def preview_path(self, voice_id: str) -> Path | None: ...
+
 
 @dataclass(slots=True, frozen=True)
 class Voice:
@@ -53,6 +55,13 @@ class CosyVoiceBackend:
     @property
     def voices(self) -> tuple[str, ...]:
         return tuple(self._voice_configs)
+
+    def preview_path(self, voice_id: str) -> Path | None:
+        """参考音频路径，供上游预览内置音色。SFT 音色没有本地素材。"""
+        voice = self._voice_configs.get(voice_id)
+        if voice is None or voice.mode != "zero_shot":
+            return None
+        return Path(voice.prompt_wav)
 
     def synthesize(self, text: str, voice_id: str) -> Iterator[bytes]:
         voice = self._voice_configs[voice_id]

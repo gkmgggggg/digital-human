@@ -138,6 +138,18 @@ class FlashHeadBackend:
             if is_prepared_flashhead_avatar(path):
                 self.prepare_idle_loop(path.name)
 
+    def preview_path(self, avatar_id: str) -> Path | None:
+        """FlashHead 形象就是一张参考图，直接回放它。"""
+        resolved_id = self.settings.default_avatar_id if avatar_id == "default" else avatar_id
+        if resolved_id not in self.avatar_ids:
+            return None
+        avatar_dir = Path(self.settings.runtime_root).resolve() / "data" / "avatars" / resolved_id
+        try:
+            return _avatar_source(avatar_dir)
+        except (OSError, ValueError, KeyError, RuntimeError):
+            log.warning("cannot resolve FlashHead preview for %s", resolved_id, exc_info=True)
+            return None
+
     def prepare_idle_loop(self, avatar_id: str) -> None:
         """为一个形象准备待机循环。启动预热与形象预处理都走这里，两者都不受建流超时约束。"""
         if self.settings.flashhead_idle_seconds <= 0:

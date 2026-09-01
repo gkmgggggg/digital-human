@@ -1,5 +1,7 @@
 # 发布记录
 
+- [v0.2.2 — 内置形象与音色可预览](0.2.2-builtin-asset-preview.md)
+
 - [v0.2.1 — 数字人形象管理闭环](0.2.1-avatar-management.md)
 
 - [v0.2.0 — 私有管理控制台 MVP](0.2.0-admin-mvp.md)

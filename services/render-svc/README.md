@@ -2,8 +2,9 @@
 
 MuseTalk 与 SoulX-FlashHead Lite 共用的流式渲染协议服务。每个进程通过
 `DH_RENDER_BACKEND=musetalk|flashhead` 只加载一种模型，并实现仓库定义的
-`WS /v1/render/stream` 和 `POST /v1/abort`，不启动 LiveTalking HTTP/WebRTC 服务；浏览器 WebRTC
-由 `services/app` 终结。
+`WS /v1/render/stream`、`POST /v1/abort` 和管理面的
+`GET /v1/avatars/{avatar_id}/preview`（回放形象参考图），不启动 LiveTalking
+HTTP/WebRTC 服务；浏览器 WebRTC 由 `services/app` 终结。
 
 当前 M0 部署复用服务器上已经验证过的 MuseTalk Python 运行时、权重和预处理形象：
 

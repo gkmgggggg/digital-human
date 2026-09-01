@@ -177,9 +177,9 @@ function ResourceCard({
   const canPreview = Boolean(item.previewUrl)
   return <Card className={`resource-card ${item.enabled ? '' : 'is-disabled'}`}>
     <button className={`resource-preview ${isVoice ? 'voice-preview' : ''}`} type="button" onClick={onPreview} disabled={!canPreview} aria-label={`预览${item.name}`}>
-      {item.previewUrl && item.mimeType?.startsWith('image/')
+      {item.previewUrl && item.previewMimeType?.startsWith('image/')
         ? <img src={item.previewUrl} alt={`${item.name}素材缩略图`} />
-        : isVoice ? <AudioLines aria-hidden /> : item.mimeType?.startsWith('video/') ? <Video aria-hidden /> : <Bot aria-hidden />}
+        : isVoice ? <AudioLines aria-hidden /> : item.previewMimeType?.startsWith('video/') ? <Video aria-hidden /> : <Bot aria-hidden />}
       {canPreview ? <span className="preview-affordance"><Eye aria-hidden />预览</span> : null}
       <span className="version">V{item.version}</span>
       <span className={`enabled-badge ${item.enabled ? 'enabled' : 'disabled'}`}>
@@ -221,7 +221,7 @@ function PreviewDialog({ item, onClose }: { item: ResourceItem; onClose: () => v
     onClose={onClose}
   >
     <div className="asset-viewer">
-      <MediaPreview src={item.previewUrl} mimeType={item.mimeType} alt={`${item.name}完整预览`} />
+      <MediaPreview src={item.previewUrl} mimeType={item.previewMimeType} alt={`${item.name}完整预览`} />
     </div>
     <div className="preview-meta">
       <span><b>文件</b>{item.fileName ?? '—'}</span>

@@ -21,6 +21,7 @@ from .config import Settings
 from .framing import EncodedFrame
 
 log = logging.getLogger(__name__)
+PREVIEW_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
 
 class RenderSession(Protocol):
@@ -46,6 +47,8 @@ class RendererBackend(Protocol):
     def create_session(self, avatar_id: str, session_id: str) -> RenderSession: ...
 
     def prepare_idle_loop(self, avatar_id: str) -> None: ...
+
+    def preview_path(self, avatar_id: str) -> Path | None: ...
 
 
 @dataclass(slots=True, frozen=True)
@@ -156,6 +159,25 @@ class MuseTalkBackend:
 
     def prepare_idle_loop(self, avatar_id: str) -> None:
         """MuseTalk 的待机帧直接取自素材视频帧序列，不需要预生成。"""
+
+    def preview_path(self, avatar_id: str) -> Path | None:
+        """预处理产物的首帧，供上游预览本服务自带的内置形象。"""
+        resolved_id = self.settings.default_avatar_id if avatar_id == "default" else avatar_id
+        if resolved_id not in self.avatar_ids:
+            return None
+        frames_dir = (
+            Path(self.settings.runtime_root).resolve()
+            / "data"
+            / "avatars"
+            / resolved_id
+            / "full_imgs"
+        )
+        if not frames_dir.is_dir():
+            return None
+        frames = sorted(
+            path for path in frames_dir.iterdir() if path.suffix.lower() in PREVIEW_EXTENSIONS
+        )
+        return frames[0] if frames else None
 
 
 class NativeMuseTalkSession:

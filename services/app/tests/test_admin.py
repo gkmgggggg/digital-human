@@ -6,6 +6,7 @@ import uuid
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
+from dh_app.admin.builtin_assets import BuiltinPreviewError
 from dh_app.config import settings
 from dh_app.main import app
 
@@ -415,3 +416,64 @@ def test_services_reports_render_backend_impact(monkeypatch, tmp_path):
             assert f"{bound} 个已就绪形象绑定该后端" in items[name]["detail"]
         else:
             assert "没有形象绑定该后端" in items[name]["detail"]
+
+
+def test_builtin_resources_preview_from_downstream(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        _login(client)
+        avatar = next(
+            item
+            for item in client.get("/api/admin/avatars").json()["items"]
+            if item["id"] == "default"
+        )
+        voice = next(
+            item
+            for item in client.get("/api/admin/voices").json()["items"]
+            if item["id"] == "voice_default"
+        )
+        # 内置资源不持有文件，但预览地址仍要给出，否则后台只能看到一个置灰的按钮。
+        assert avatar["previewUrl"] == "/api/admin/assets/default/content"
+        assert avatar["previewMimeType"] == "image/*"
+        assert voice["previewUrl"] == "/api/admin/assets/voice_default/content"
+        assert voice["previewMimeType"] == "audio/*"
+
+        calls: list[tuple[str, str, str]] = []
+
+        async def fake_fetch(kind, resource_id, render_backend):
+            calls.append((kind, resource_id, render_backend))
+            return (b"\x89PNG\r\n", "image/png")
+
+        monkeypatch.setattr("dh_app.api.admin.fetch_builtin_preview", fake_fetch)
+        response = client.get(avatar["previewUrl"])
+        assert response.status_code == 200
+        assert response.content == b"\x89PNG\r\n"
+        assert response.headers["content-type"].startswith("image/png")
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert calls == [("avatar", "default", "musetalk")]
+
+
+def test_builtin_preview_reports_downstream_outage(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        _login(client)
+
+        async def unavailable(_kind, _resource_id, _render_backend):
+            raise BuiltinPreviewError(503, "tts-svc 当前不可用")
+
+        monkeypatch.setattr("dh_app.api.admin.fetch_builtin_preview", unavailable)
+        response = client.get("/api/admin/assets/voice_default/content")
+        assert response.status_code == 503
+        assert response.json()["message"] == "tts-svc 当前不可用"
+
+
+def test_builtin_knowledge_base_has_no_preview(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        _login(client)
+        knowledge = next(
+            item
+            for item in client.get("/api/admin/knowledge-bases").json()["items"]
+            if item["id"] == "kb_default"
+        )
+        # 知识库没有可回放的素材，不能给出一个必然 404 的预览地址。
+        assert knowledge["previewUrl"] is None
+        assert knowledge["previewMimeType"] is None
+        assert client.get("/api/admin/assets/kb_default/content").status_code == 404

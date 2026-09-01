@@ -303,7 +303,7 @@ docker restart dh-llm-svc
 cd /home/yj/projects/digital-human/services/asr-svc
 docker compose restart
 
-# TTS
+# TTS（只重启进程；改过 dh_tts 代码必须走 5.5 重建镜像）
 cd /home/yj/projects/digital-human/services/tts-svc
 docker compose restart
 ```
@@ -399,7 +399,50 @@ ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19001/health'
 （见 asr-svc README）；`runtime-resources/` 是模型与热词的默认落盘位置，
 `--delete` 会连同已下载的模型一起删掉。
 
-### 5.5 重启整套服务
+### 5.5 更新 TTS 服务代码后重建镜像
+
+tts-svc 的 Dockerfile 把源码 `COPY` 进镜像后 `pip install`，因此和 asr-svc 一样，改动
+`dh_tts` 后必须重建镜像，`docker compose restart` 只会用旧代码重新拉起进程。
+
+```bash
+# 开发机：同步代码
+rsync -az --delete --itemize-changes \
+  --exclude '__pycache__/' --exclude '.pytest_cache/' \
+  --exclude '.ruff_cache/' --exclude '.venv/' --exclude '.env' \
+  --exclude 'runtime-resources/' \
+  services/tts-svc/ \
+  yj@192.168.5.17:/home/yj/projects/digital-human/services/tts-svc/
+```
+
+服务器上这个目录**没有 `.env`**，compose 变量全靠命令行传入，两条命令都不能省略参数：
+`build` 缺 `TTS_PYTORCH_IMAGE` 会去拉公网 PyTorch 基础镜像；`up` 缺 `TTS_MODEL_DIR` /
+`TTS_VOICES_DIR` 会回落到 compose 默认的 `./runtime-resources/*`，把模型和音色挂成空目录。
+
+```bash
+ssh yj@192.168.5.17 'cd /home/yj/projects/digital-human/services/tts-svc \
+  && TTS_PYTORCH_IMAGE=zxkj/python:3.11.8-v0.0.1 \
+     TTS_HTTP_PROXY=http://192.168.5.5:8890 \
+     TTS_HTTPS_PROXY=http://192.168.5.5:8890 \
+     TTS_NO_PROXY=localhost,127.0.0.1,192.168.5.0/24 \
+     docker compose build tts-svc'
+
+ssh yj@192.168.5.17 'cd /home/yj/projects/digital-human/services/tts-svc \
+  && TTS_MODEL_DIR=/home/yj/models/tts \
+     TTS_VOICES_DIR=/home/yj/config/tts-voices \
+     TTS_CACHE_DIR=/home/yj/models/tts/modelscope-cache \
+     TTS_GPU_DEVICE_ID=0 \
+     TTS_HTTP_PROXY=http://192.168.5.5:8890 \
+     TTS_HTTPS_PROXY=http://192.168.5.5:8890 \
+     TTS_NO_PROXY=localhost,127.0.0.1,192.168.5.0/24 \
+     docker compose up -d'
+
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19003/health'
+```
+
+基础层全部命中缓存时重建约 15 秒，容器重新加载 CosyVoice 后约 10 秒内 `/health` 返回 200。
+挂载是否正确可用 `docker inspect dh-tts-svc --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'` 复核。
+
+### 5.6 重启整套服务
 
 整套重启应执行第 3 节的“安全停止”，再执行第 4 节的“启动全部服务”。这样能保持
 入口最后启动，并清理旧会话、媒体队列和 GPU 推理进程。

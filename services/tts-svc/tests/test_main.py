@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -13,12 +14,17 @@ from dh_tts.main import ActiveStream, StreamRegistry, _stream_pcm, create_app
 class FakeBackend:
     sample_rate = 24000
     voices = ("voice_default",)
+    preview: Path | None = None
 
     def synthesize(self, text: str, voice_id: str) -> Iterator[bytes]:
         assert text
         assert voice_id == "voice_default"
         yield b"\x01\x00\x02\x00"
         yield b"\x03\x00"
+
+    def preview_path(self, voice_id: str) -> Path | None:
+        assert voice_id in self.voices
+        return self.preview
 
 
 class OddPCMBackend(FakeBackend):
@@ -148,3 +154,30 @@ async def test_abort_wakes_response_while_model_finishes_in_background():
             break
         await asyncio.sleep(0.01)
     assert capacity.locked() is False
+
+
+def test_voice_preview_returns_prompt_wav(tmp_path):
+    wav = tmp_path / "default.wav"
+    wav.write_bytes(b"RIFF....WAVE")
+
+    class PreviewBackend(FakeBackend):
+        preview = wav
+
+    with TestClient(create_app(settings(), backend_factory=lambda _: PreviewBackend())) as client:
+        response = client.get("/v1/voices/voice_default/preview")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("audio/")
+        assert response.content == b"RIFF....WAVE"
+
+
+def test_voice_preview_rejects_unknown_and_missing_assets(tmp_path):
+    class MissingBackend(FakeBackend):
+        preview = tmp_path / "absent.wav"
+
+    with TestClient(create_app(settings(), backend_factory=lambda _: MissingBackend())) as client:
+        assert client.get("/v1/voices/nope/preview").status_code == 404
+        # 注册过但素材不在磁盘上（SFT 音色或配置漂移）同样是 404，不能回 500。
+        assert client.get("/v1/voices/voice_default/preview").status_code == 404
+
+    with TestClient(create_app(settings(), backend_factory=lambda _: FakeBackend())) as client:
+        assert client.get("/v1/voices/voice_default/preview").status_code == 404
