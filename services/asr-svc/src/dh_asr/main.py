@@ -14,7 +14,13 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from websockets.asyncio.client import ClientConnection
 
 from .config import Settings
-from .protocol import ASREvent, FastEnergyVAD, FunASRResultMapper, PCMRecordParser
+from .protocol import (
+    ASREvent,
+    FastEnergyVAD,
+    FunASRResultMapper,
+    PCMRecordParser,
+    sanitize_pcm_for_funasr,
+)
 
 log = logging.getLogger("dh_asr")
 BackendConnector = Callable[..., Any]
@@ -193,7 +199,7 @@ async def _bridge_websocket(
                 for event in vad.feed(record.payload):
                     await send_event(event)
                 if record.payload:
-                    await connection.send(record.payload)
+                    await connection.send(sanitize_pcm_for_funasr(record.payload))
 
     async def receive() -> None:
         mapper = FunASRResultMapper()
@@ -237,8 +243,15 @@ def _load_hotwords(path: str) -> str:
     entries: dict[str, int] = {}
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        log.warning("hotword file is unavailable: %s", path)
+    except IsADirectoryError:
+        # Docker creates an empty directory when a bind-mount source file does not
+        # exist, which disables hotwords for the whole life of the container.
+        log.warning(
+            "hotword path is a directory, so its bind-mount source is missing: %s", path
+        )
+        return ""
+    except OSError as exc:
+        log.warning("hotword file is unavailable: %s (%s)", path, exc)
         return ""
     for line in lines:
         value = line.split("#", 1)[0].strip()
@@ -252,4 +265,5 @@ def _load_hotwords(path: str) -> str:
             entries[word] = int(raw_weight)
         except ValueError:
             log.warning("ignoring malformed hotword weight: %s", line)
+    log.debug("loaded %d hotwords from %s", len(entries), path)
     return json.dumps(entries, ensure_ascii=False) if entries else ""

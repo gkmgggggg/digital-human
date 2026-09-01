@@ -17,6 +17,21 @@ class PCMRecord:
     payload: bytes
 
 
+def sanitize_pcm_for_funasr(payload: bytes) -> bytes:
+    """Nudge a leading sample that FunASR would mistake for an MPEG sync word.
+
+    FunASR 1.4.3 sniffs raw PCM bytes for container magic before decoding them.
+    A record starting with ``FF Ex`` looks like an MPEG frame header, so the
+    whole segment is handed to the mpg123 decoder and fails, losing that
+    utterance. Digital silence commonly encodes as ``FF FF`` (sample -1), which
+    lands in that range, so low-level audio triggers it intermittently. Lowering
+    the first sample by one LSB defeats the sniff and is inaudible.
+    """
+    if len(payload) >= 2 and payload[0] == 0xFF and payload[1] & 0xE0 == 0xE0:
+        return b"\xfe" + payload[1:]
+    return payload
+
+
 class PCMRecordParser:
     HEADER_SIZE = 12
 

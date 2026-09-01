@@ -324,7 +324,48 @@ ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19005/health'
 `DH_RENDER_*` 变量要同步到服务器上对应的 env 文件，仓库里的
 `deploy/systemd/render.env.example` 和 `flashhead-render.env.example` 只是模板，不会自动生效。
 
-### 5.3 重启整套服务
+### 5.3 更新 app 代码后重启
+
+`dh-app.service` 直接用仓库里的 `services/app/.venv/bin/uvicorn` 启动，rsync 只同步源码，
+**不会更新虚拟环境**。因此凡是改动涉及新增或升级依赖，同步后必须先补装依赖再重启：
+
+```bash
+ssh yj@192.168.5.17 'cd /home/yj/projects/digital-human/services/app && ~/.local/bin/uv sync --extra dev'
+ssh yj@192.168.5.17 'systemctl --user restart dh-app.service'
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:18080/health'
+```
+
+服务器上的 venv 是带 dev 附加组装的，因此用 `--extra dev` 而不是裸 `uv sync`，
+后者会把 `pytest`、`ruff` 一并卸载。`--dry-run` 可以先确认会发生什么改动。
+
+跳过这一步的典型症状是启动即失败循环：日志里每隔几秒重复同一段 `ModuleNotFoundError`，
+而代码在开发机上完全正常（2026-08-31 的 `aiofiles` 缺失即为此因）。
+
+### 5.4 更新 ASR 服务代码后重建镜像
+
+asr-svc 跑在容器里，改动 `dh_asr` 后必须重建镜像，`docker compose restart` 不会生效：
+
+```bash
+# 开发机：同步代码
+rsync -az --delete --itemize-changes \
+  --exclude '__pycache__/' --exclude '.pytest_cache/' \
+  --exclude '.ruff_cache/' --exclude '.venv/' --exclude '.env' \
+  --exclude 'runtime-resources/' \
+  services/asr-svc/ \
+  yj@192.168.5.17:/home/yj/projects/digital-human/services/asr-svc/
+
+# 服务器：重建并重启。--no-deps 让 FunASR Runtime 不被连带重建，省去重新加载模型
+ssh yj@192.168.5.17 'cd /home/yj/projects/digital-human/services/asr-svc \
+  && docker compose build asr-svc && docker compose up -d --no-deps asr-svc'
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19001/health'
+```
+
+两个 `--exclude` 都不可省略：`.env` 承载 `ASR_MODEL_DIR` 与 `ASR_PYTHON_IMAGE`，
+被覆盖或删除后下一次 `docker compose` 调用会把热词挂载源建成空目录、热词静默失效
+（见 asr-svc README）；`runtime-resources/` 是模型与热词的默认落盘位置，
+`--delete` 会连同已下载的模型一起删掉。
+
+### 5.5 重启整套服务
 
 整套重启应执行第 3 节的“安全停止”，再执行第 4 节的“启动全部服务”。这样能保持
 入口最后启动，并清理旧会话、媒体队列和 GPU 推理进程。

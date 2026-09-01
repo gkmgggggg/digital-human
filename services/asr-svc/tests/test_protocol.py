@@ -8,6 +8,7 @@ from dh_asr.protocol import (
     FunASRResultMapper,
     PCMRecordParser,
     ProtocolError,
+    sanitize_pcm_for_funasr,
 )
 
 
@@ -63,3 +64,26 @@ def test_fast_vad_emits_one_start_and_end():
     silence = bytes(640)
     events = vad.feed(speech + speech + speech + silence + silence)
     assert [event.type for event in events] == ["vad.start", "vad.end"]
+
+
+def looks_like_mpeg_to_funasr(payload: bytes) -> bool:
+    """Mirror of the container sniff in FunASR 1.4.3 ``_is_audio_container``."""
+    return len(payload) >= 2 and payload[0] == 0xFF and payload[1] & 0xE0 == 0xE0
+
+
+def test_sanitize_pcm_defeats_funasr_mpeg_sniff_within_one_lsb():
+    # Digital silence (sample -1) and the rest of the FF Ex sync range.
+    for sample in (-1, -257, -7937):
+        payload = struct.pack("<hhh", sample, 0, 1)
+        assert looks_like_mpeg_to_funasr(payload)
+        sanitized = sanitize_pcm_for_funasr(payload)
+        assert not looks_like_mpeg_to_funasr(sanitized)
+        assert len(sanitized) == len(payload)
+        original, adjusted = struct.unpack("<h", payload[:2]), struct.unpack("<h", sanitized[:2])
+        assert abs(original[0] - adjusted[0]) == 1
+        assert sanitized[2:] == payload[2:]
+
+
+def test_sanitize_pcm_leaves_ordinary_audio_untouched():
+    for payload in (b"", b"\xff", b"\x00\x00", b"\xff\x00", struct.pack("<hh", 1200, -1200)):
+        assert sanitize_pcm_for_funasr(payload) is payload
