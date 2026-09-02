@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,10 @@ class TTSBackend(Protocol):
 
     def preview_path(self, voice_id: str) -> Path | None: ...
 
+    def register_voice(
+        self, voice_id: str, prompt_wav: Path, prompt_text: str, extension: str
+    ) -> None: ...
+
 
 @dataclass(slots=True, frozen=True)
 class Voice:
@@ -36,6 +42,7 @@ class CosyVoiceBackend:
 
         self._model: Any = AutoModel(model_dir=model_dir, fp16=fp16)
         self.sample_rate = int(self._model.sample_rate)
+        self._voices_path = Path(voices_path)
         self._voice_configs = _load_voices(voices_path)
 
         available_speakers = set(self._model.list_available_spks())
@@ -66,13 +73,14 @@ class CosyVoiceBackend:
     def synthesize(self, text: str, voice_id: str) -> Iterator[bytes]:
         voice = self._voice_configs[voice_id]
         if voice.mode == "zero_shot":
-            output = self._model.inference_zero_shot(
-                text,
-                "",
-                "",
-                zero_shot_spk_id=voice_id,
-                stream=True,
-            )
+            if voice.prompt_text:
+                output = self._model.inference_zero_shot(
+                    text, "", "", zero_shot_spk_id=voice_id, stream=True
+                )
+            else:
+                output = self._model.inference_cross_lingual(
+                    text, "", zero_shot_spk_id=voice_id, stream=True
+                )
         else:
             output = self._model.inference_sft(text, voice.speaker_id, stream=True)
 
@@ -80,6 +88,34 @@ class CosyVoiceBackend:
             speech = item["tts_speech"].detach().cpu().float().numpy()
             pcm = np.clip(speech, -1.0, 32767 / 32768)
             yield np.rint(pcm * 32768).astype("<i2", copy=False).tobytes()
+
+    def register_voice(
+        self, voice_id: str, prompt_wav: Path, prompt_text: str, extension: str
+    ) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", voice_id):
+            raise ValueError("voice_id contains unsupported characters")
+        if voice_id in self._voice_configs:
+            raise FileExistsError(f"voice {voice_id!r} already exists")
+        if extension not in {".wav", ".flac", ".mp3", ".m4a"}:
+            raise ValueError(f"unsupported voice extension {extension!r}")
+
+        destination = self._voices_path.parent / f"{voice_id}{extension}"
+        os.replace(prompt_wav, destination)
+        try:
+            added = self._model.add_zero_shot_spk(prompt_text.strip(), str(destination), voice_id)
+            if added is not True:
+                raise RuntimeError(f"failed to register zero-shot voice {voice_id!r}")
+            voice = Voice(
+                mode="zero_shot",
+                prompt_text=prompt_text.strip(),
+                prompt_wav=str(destination),
+            )
+            updated = {**self._voice_configs, voice_id: voice}
+            _write_voices(self._voices_path, updated)
+            self._voice_configs = updated
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
 
 
 def _load_voices(path: str) -> dict[str, Voice]:
@@ -98,8 +134,8 @@ def _load_voices(path: str) -> dict[str, Voice]:
         if mode == "zero_shot":
             prompt_text = value.get("promptText")
             prompt_wav = value.get("promptWav")
-            if not isinstance(prompt_text, str) or not prompt_text.strip():
-                raise ValueError(f"voice {voice_id!r} requires promptText")
+            if not isinstance(prompt_text, str):
+                raise ValueError(f"voice {voice_id!r} promptText must be a string")
             if not isinstance(prompt_wav, str) or not prompt_wav:
                 raise ValueError(f"voice {voice_id!r} requires promptWav")
             if not Path(prompt_wav).is_file():
@@ -117,3 +153,22 @@ def _load_voices(path: str) -> dict[str, Voice]:
         else:
             raise ValueError(f"voice {voice_id!r} has unsupported mode {mode!r}")
     return voices
+
+
+def _write_voices(path: Path, voices: dict[str, Voice]) -> None:
+    payload: dict[str, dict[str, str]] = {}
+    for voice_id, voice in voices.items():
+        if voice.mode == "zero_shot":
+            payload[voice_id] = {
+                "mode": voice.mode,
+                "promptText": voice.prompt_text,
+                "promptWav": voice.prompt_wav,
+            }
+        else:
+            payload[voice_id] = {"mode": voice.mode, "speakerId": voice.speaker_id}
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)

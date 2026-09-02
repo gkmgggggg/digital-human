@@ -32,7 +32,7 @@ class OddPCMBackend(FakeBackend):
         yield b"\x00"
 
 
-def settings() -> Settings:
+def settings(voices_path: str = "unused/voices.json") -> Settings:
     return Settings(
         model_dir="unused",
         voices_path="unused",
@@ -40,6 +40,7 @@ def settings() -> Settings:
         max_text_chars=20,
         max_concurrency=1,
         queue_size=2,
+        voice_max_bytes=1024,
         fp16=False,
     )
 
@@ -181,3 +182,32 @@ def test_voice_preview_rejects_unknown_and_missing_assets(tmp_path):
 
     with TestClient(create_app(settings(), backend_factory=lambda _: FakeBackend())) as client:
         assert client.get("/v1/voices/voice_default/preview").status_code == 404
+
+
+def test_register_voice_accepts_optional_prompt_text(tmp_path):
+    class RegisterBackend(FakeBackend):
+        def __init__(self):
+            self.registered = []
+
+        def register_voice(self, voice_id, prompt_wav, prompt_text, extension):
+            self.registered.append((voice_id, prompt_wav.read_bytes(), prompt_text, extension))
+
+    backend = RegisterBackend()
+    config_path = tmp_path / "voices" / "voices.json"
+    with TestClient(
+        create_app(settings(str(config_path)), backend_factory=lambda _: backend)
+    ) as client:
+        response = client.post(
+            "/v1/voices/vo_new/register?extension=.wav",
+            data={"promptText": ""},
+            files={"file": ("voice.wav", b"RIFF-test", "audio/wav")},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "voiceId": "vo_new",
+        "status": "ready",
+        "mode": "cross_lingual",
+    }
+    assert backend.registered[0][0] == "vo_new"
+    assert backend.registered[0][1:] == (b"RIFF-test", "", ".wav")

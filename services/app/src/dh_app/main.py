@@ -19,6 +19,7 @@ from .admin.service import (
     recorder,
     seed_admin_data,
 )
+from .admin.voice_processor import voice_processor
 from .api import admin, ws
 from .config import settings
 from .session import registry
@@ -37,6 +38,7 @@ async def lifespan(app: FastAPI):
     await mark_abandoned_and_cleanup()
     recorder.start()
     await avatar_processor.start()
+    await voice_processor.start()
     cleanup_task = asyncio.create_task(cleanup_loop(), name="admin-cleanup")
     log.info("dh-app 启动于 %s:%d", settings.host, settings.port)
     yield
@@ -47,6 +49,7 @@ async def lifespan(app: FastAPI):
     cleanup_task.cancel()
     await asyncio.gather(cleanup_task, return_exceptions=True)
     await avatar_processor.close()
+    await voice_processor.close()
     await recorder.close()
     await close_database()
     log.info("dh-app 已停止")

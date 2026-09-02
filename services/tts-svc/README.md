@@ -29,7 +29,8 @@ cp voices.example.json runtime-resources/voices/voices.json
 # runtime-resources/voices/default.wav
 ```
 
-编辑 `runtime-resources/voices/voices.json`，`promptText` 必须与参考音频逐字一致。
+编辑 `runtime-resources/voices/voices.json`。填写 `promptText` 时必须与参考音频逐字一致；留空
+则按 cross-lingual 模式注册。参考文本留空更方便，但音色稳定性需结合真实素材试听确认。
 参考音频可为 CosyVoice/torchaudio 支持的格式，部署时推荐 16kHz 或更高采样率的单声道 WAV。
 
 构建镜像并下载固定的 CosyVoice 2 模型：
@@ -98,6 +99,10 @@ docker compose down
 
 修改音色配置或参考音频后重启容器，启动阶段会重新注册音色特征。
 
+Admin 上传的音色会通过 `POST /v1/voices/{voice_id}/register` 在线注册。TTS 服务将参考音频
+与更新后的 `voices.json` 原子写入 `/voices`，因此该目录必须可写并持久化。在线注册与实时合成
+共用推理并发闸门，注册期间不会并发修改模型状态。
+
 ## 配置
 
 | 环境变量 | 默认值 | 说明 |
@@ -108,6 +113,7 @@ docker compose down
 | `DH_TTS_MAX_TEXT_CHARS` | `500` | 单次分句最大字符数 |
 | `DH_TTS_MAX_CONCURRENCY` | `1` | 同时执行的推理数；提高前需压测 |
 | `DH_TTS_QUEUE_SIZE` | `4` | 推理线程到 HTTP 响应的 PCM 缓冲块数 |
+| `DH_TTS_VOICE_MAX_MB` | `50` | 在线注册参考音频的最大 MiB |
 | `DH_TTS_FP16` | `true` | CUDA 半精度推理 |
 
 Compose 默认绑定 GPU 0，并将内存和 memory+swap 同设为 8 GiB，从而禁止容器使用

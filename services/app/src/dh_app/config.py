@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     admin_avatar_max_mb: int = 500
     admin_avatar_processing_timeout_s: float = 3600.0
     admin_voice_max_mb: int = 50
+    admin_voice_processing_timeout_s: float = 300.0
     admin_document_max_mb: int = 100
     admin_health_timeout_s: float = 2.0
     admin_health_cache_seconds: float = 5.0

@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import mimetypes
+import re
 import threading
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import FileResponse, StreamingResponse
 
@@ -162,6 +165,59 @@ def create_app(
             media_type=_preview_media_type(path),
             headers={"cache-control": "no-store"},
         )
+
+    @app.post("/v1/voices/{voice_id}/register")
+    async def register_voice(
+        voice_id: str,
+        request: Request,
+        extension: str,
+        file: Annotated[UploadFile, File()],
+        prompt_text: Annotated[str, Form(alias="promptText", max_length=2000)] = "",
+    ) -> dict[str, str]:
+        """Register and persist an uploaded zero-shot or cross-lingual voice."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", voice_id):
+            raise HTTPException(422, "voice_id contains unsupported characters")
+        extension = extension.lower()
+        if extension not in {".wav", ".flac", ".mp3", ".m4a"}:
+            raise HTTPException(422, f"unsupported voice extension {extension!r}")
+        backend: TTSBackend = request.app.state.backend
+        if voice_id in backend.voices:
+            raise HTTPException(409, f"voice {voice_id!r} already exists")
+        config: Settings = request.app.state.settings
+        voices_dir = Path(config.voices_path).parent
+        await asyncio.to_thread(voices_dir.mkdir, parents=True, exist_ok=True)
+        temporary = voices_dir / f".{voice_id}.{uuid.uuid4().hex}.upload"
+        size = 0
+        try:
+            with temporary.open("xb") as output:
+                while chunk := await file.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > config.voice_max_bytes:
+                        raise HTTPException(413, "voice reference audio is too large")
+                    await asyncio.to_thread(output.write, chunk)
+            if size == 0:
+                raise HTTPException(422, "voice reference audio is empty")
+            async with request.app.state.capacity:
+                try:
+                    await asyncio.to_thread(
+                        backend.register_voice,
+                        voice_id,
+                        temporary,
+                        prompt_text,
+                        extension,
+                    )
+                except FileExistsError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+        finally:
+            await file.close()
+            await asyncio.to_thread(temporary.unlink, missing_ok=True)
+        return {
+            "voiceId": voice_id,
+            "status": "ready",
+            "mode": "zero_shot" if prompt_text.strip() else "cross_lingual",
+        }
 
     @app.post("/v1/abort")
     async def abort(payload: AbortRequest) -> dict[str, bool]:

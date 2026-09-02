@@ -192,9 +192,9 @@ function ResourceCard({
       <div className="resource-meta"><Status value={item.processingStatus} /><span>{formatBytes(item.fileSize)}</span><span>{formatDate(item.createdAt)}</span></div>
       {!isVoice && item.renderBackend ? <div className="backend-note">渲染后端 · <b>{BACKEND_LABELS[item.renderBackend]}</b></div> : null}
       {item.processingStatus === 'processing'
-        ? <div className="processing-note">正在生成形象特征与基础帧，完成后将自动变为可用。</div>
+        ? <div className="processing-note">{isVoice ? '正在注册音色，完成后将自动变为可用。' : '正在生成形象特征与基础帧，完成后将自动变为可用。'}</div>
         : item.processingStatus === 'failed'
-          ? <div className="failed-note">预处理失败，请检查任务详情或重新上传符合要求的素材。</div>
+          ? <div className="failed-note">{isVoice ? '音色注册失败，请检查任务详情、音频格式或重新上传。' : '预处理失败，请检查任务详情或重新上传符合要求的素材。'}</div>
           : item.processingCode
             ? <div className="blocked-note">处理器未配置，资源不会进入推理链路。</div>
             : null}
@@ -303,7 +303,7 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
       <option value="musetalk">MuseTalk（视频模板，稳定）</option>
       <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
     </select></label> : null}
-    {isVoice ? <label>参考文本<textarea name="referenceText" required maxLength={2000} /></label> : null}
+    {isVoice ? <label>参考文本 <small>选填；填写时须与音频逐字一致</small><textarea name="referenceText" maxLength={2000} placeholder="留空将使用跨语种克隆模式" /></label> : null}
     <label className={`file-field ${file ? 'has-file' : ''}`}>
       {file ? <CheckCircle2 aria-hidden /> : <UploadCloud aria-hidden />}
       <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
@@ -322,7 +322,7 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
     ) : null}
     {isVoice ? <label className="checkbox"><input name="authorized" type="checkbox" value="true" required />我确认已取得该声音的合法授权</label> : null}
     {upload.isError ? <div className="login-error" role="alert">{upload.error.message}</div> : null}
-    <div className="creation-note"><ShieldCheck aria-hidden /><span><b>创建后自动提交到所选渲染服务</b><small>FlashHead 仅接受 PNG/JPG；页面会自动刷新处理状态。</small></span></div>
+    <div className="creation-note"><ShieldCheck aria-hidden /><span><b>{isVoice ? '创建后自动提交到 TTS 服务注册' : '创建后自动提交到所选渲染服务'}</b><small>{isVoice ? '参考文本留空时使用跨语种克隆；页面会自动刷新注册状态。' : 'FlashHead 仅接受 PNG/JPG；页面会自动刷新处理状态。'}</small></span></div>
     <div className="dialog-actions">
       <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
       <Button type="submit" disabled={upload.isPending}>{upload.isPending ? '安全上传中…' : '上传并创建'}</Button>

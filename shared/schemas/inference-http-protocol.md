@@ -1,4 +1,4 @@
-# 推理服务流协议 v0.5
+# 推理服务流协议 v0.6
 
 > 状态：app 客户端及 ASR/TTS/render 服务端已实现<br>
 > 完整字段与示例：[`docs/backend/api-reference.md`](../../docs/backend/api-reference.md)
@@ -17,6 +17,7 @@
 | LLM | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | TTS | `POST` | `/v1/tts/stream` | JSON | 原始 PCM 字节流 |
 | TTS | `GET` | `/v1/voices/{voice_id}/preview` | 无 | 参考音频文件 |
+| TTS | `POST` | `/v1/voices/{voice_id}/register` | 原始参考音频 | 注册结果 JSON |
 | TTS | `POST` | `/v1/abort` | JSON | 响应体忽略 |
 | render | `WS` | `/v1/render/stream` | JSON 控制 + 二进制 PCM | JSON 事件 + 二进制音视频记录 |
 | render | `GET` | `/v1/avatars/{avatar_id}/preview` | 无 | 参考图片文件 |
@@ -117,6 +118,23 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
 回放音色的参考音频，供 Admin 试听 TTS 服务自带的内置音色。响应是 `audio/*` 文件，
 `Content-Type` 由实际素材决定。音色未注册、或注册了但没有本地素材（SFT 音色、配置漂移）
 一律返回 404，不返回 5xx。这是低频的管理面接口，不参与实时链路。
+
+### `POST /v1/voices/{voice_id}/register`
+
+app 在 Admin 音色上传后异步调用。请求使用流式 `multipart/form-data`，`file` 是参考音频；
+查询参数 `extension` 为 `.wav`、`.flac`、`.mp3` 或 `.m4a`，可选表单字段 `promptText` 最长
+2000 字。填写文本时必须与参考音频逐字一致并按 zero-shot
+注册；省略或留空时按 cross-lingual 注册。
+
+tts-svc 在线提取并注册音色特征，随后原子持久化参考音频和音色配置。注册与实时推理使用同一
+并发闸门，避免并发修改模型状态。成功返回：
+
+```json
+{"voiceId":"vo_4a11c07335ce","status":"ready","mode":"cross_lingual"}
+```
+
+重复 ID 返回 409；app 的至少一次 worker 在重启恢复时将其视为已完成。非法参数或模型拒绝
+素材返回 422，超限返回 413。该接口是低频管理面接口，不改变实时 PCM 流协议。
 
 ### `POST /v1/abort`
 

@@ -15,9 +15,13 @@ def _configured_client(monkeypatch, tmp_path):
     async def prepared(_resource_id, _source, _render_backend):
         return None
 
+    async def registered(_resource_id, _source, _reference_text):
+        return None
+
     monkeypatch.setattr(
         "dh_app.admin.avatar_processor.submit_avatar_to_renderer", prepared
     )
+    monkeypatch.setattr("dh_app.admin.voice_processor.submit_voice_to_tts", registered)
     monkeypatch.setattr(settings, "admin_username", "operator")
     monkeypatch.setattr(settings, "admin_password_hash", PasswordHasher().hash("safe-password"))
     monkeypatch.setattr(settings, "admin_session_secret", "test-session-secret")
@@ -33,6 +37,16 @@ def _wait_for_avatar_status(client: TestClient, avatar_id: str, status: str) -> 
             return items[0]
         time.sleep(0.01)
     raise AssertionError(f"avatar {avatar_id} did not reach {status}")
+
+
+def _wait_for_voice_status(client: TestClient, voice_id: str, status: str) -> dict:
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        items = client.get(f"/api/admin/voices?search={voice_id}").json()["items"]
+        if items and items[0]["processingStatus"] == status:
+            return items[0]
+        time.sleep(0.01)
+    raise AssertionError(f"voice {voice_id} did not reach {status}")
 
 
 def _login(client: TestClient) -> str:
@@ -78,8 +92,18 @@ def test_login_session_and_csrf(monkeypatch, tmp_path):
         assert accepted.status_code == 200
 
 
-def test_voice_upload_is_blocked_until_processor_exists(monkeypatch, tmp_path):
+def test_voice_upload_registers_without_reference_text(monkeypatch, tmp_path):
+    captured = {}
+
+    async def registered(resource_id, source, reference_text):
+        captured.update(
+            resource_id=resource_id,
+            source=source.name,
+            reference_text=reference_text,
+        )
+
     with _configured_client(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr("dh_app.admin.voice_processor.submit_voice_to_tts", registered)
         csrf = _login(client)
         resource_name = f"测试音色-{uuid.uuid4().hex[:6]}"
         response = client.post(
@@ -87,23 +111,54 @@ def test_voice_upload_is_blocked_until_processor_exists(monkeypatch, tmp_path):
             headers={"X-CSRF-Token": csrf},
             data={
                 "name": resource_name,
-                "referenceText": "这是一段经过授权的参考文本。",
                 "authorized": "true",
             },
             files={"file": ("voice.wav", b"RIFF-test-wave", "audio/wav")},
         )
         assert response.status_code == 200
         payload = response.json()
-        assert payload["processingStatus"] == "blocked"
-        assert payload["processingCode"] == "PROCESSOR_NOT_CONFIGURED"
+        assert payload["processingStatus"] == "processing"
+        assert payload["processingCode"] is None
+        assert payload["referenceText"] is None
         assert payload["authorized"] is True
         preview = client.get(payload["previewUrl"])
         assert preview.status_code == 200
         assert preview.content == b"RIFF-test-wave"
 
+        ready = _wait_for_voice_status(client, payload["id"], "ready")
+        assert ready["processingCode"] is None
+        assert captured == {
+            "resource_id": payload["id"],
+            "source": f"{payload['id']}.wav",
+            "reference_text": None,
+        }
+
         listed = client.get("/api/admin/voices")
         assert listed.status_code == 200
         assert any(item["id"] == payload["id"] for item in listed.json()["items"])
+
+
+def test_voice_list_paginates(monkeypatch, tmp_path):
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        for index in range(3):
+            response = client.post(
+                "/api/admin/voices",
+                headers={"X-CSRF-Token": csrf},
+                data={"name": f"分页音色 {index}", "authorized": "true"},
+                files={"file": (f"voice-{index}.wav", b"RIFF-test-wave", "audio/wav")},
+            )
+            assert response.status_code == 200
+
+        first = client.get("/api/admin/voices?page=1&pageSize=2").json()
+        second = client.get("/api/admin/voices?page=2&pageSize=2").json()
+        assert first["page"] == 1
+        assert second["page"] == 2
+        assert first["pageSize"] == second["pageSize"] == 2
+        assert first["total"] == second["total"] >= 4
+        assert not {item["id"] for item in first["items"]} & {
+            item["id"] for item in second["items"]
+        }
 
 
 def test_avatar_upload_rejects_mismatched_mime(monkeypatch, tmp_path):

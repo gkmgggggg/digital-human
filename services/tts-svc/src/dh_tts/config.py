@@ -28,6 +28,7 @@ class Settings:
     max_text_chars: int
     max_concurrency: int
     queue_size: int
+    voice_max_bytes: int
     fp16: bool
 
     @classmethod
@@ -39,5 +40,6 @@ class Settings:
             max_text_chars=_positive_int("DH_TTS_MAX_TEXT_CHARS", 500),
             max_concurrency=_positive_int("DH_TTS_MAX_CONCURRENCY", 1),
             queue_size=_positive_int("DH_TTS_QUEUE_SIZE", 4),
+            voice_max_bytes=_positive_int("DH_TTS_VOICE_MAX_MB", 50) * 1024 * 1024,
             fp16=_boolean("DH_TTS_FP16", True),
         )

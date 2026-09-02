@@ -50,6 +50,7 @@ from ..admin.models import (
     utcnow,
 )
 from ..admin.service import create_blocked_job
+from ..admin.voice_processor import voice_processor
 from ..config import settings
 from ..session import registry
 
@@ -433,35 +434,41 @@ async def upload_resource(
             raise HTTPException(status_code=422, detail="FlashHead 形象必须使用 PNG 或 JPG 参考图")
     resource_id = f"{'av' if kind == 'avatar' else 'vo'}_{uuid.uuid4().hex[:12]}"
     stored = await _store_upload(file, resource_id, kind)
-    is_avatar = kind == "avatar"
+    is_processable = kind in {"avatar", "voice"}
     row = Resource(
         id=resource_id,
         kind=kind,
         name=name,
         description=description,
-        processing_status="processing" if is_avatar else "blocked",
-        processing_code=None if is_avatar else "PROCESSOR_NOT_CONFIGURED",
+        processing_status="processing" if is_processable else "blocked",
+        processing_code=None if is_processable else "PROCESSOR_NOT_CONFIGURED",
         reference_text=reference_text or None,
         authorized=authorized,
-        render_backend=render_backend if is_avatar else "musetalk",
+        render_backend=render_backend if kind == "avatar" else "musetalk",
         **stored,
     )
     db.add(row)
-    if is_avatar:
+    if is_processable:
         await db.flush()
         db.add(
             ProcessingJob(
                 id=f"job_{uuid.uuid4().hex[:12]}",
                 resource_id=resource_id,
-                kind="avatar",
+                kind=kind,
                 status="pending",
-                message=f"形象已上传，等待 {render_backend} 预处理。",
+                message=(
+                    f"形象已上传，等待 {render_backend} 预处理。"
+                    if kind == "avatar"
+                    else "音色已上传，等待 TTS 服务注册。"
+                ),
             )
         )
     await _audit(db, principal, request, "resource.create", kind, resource_id)
     await db.commit()
-    if is_avatar:
+    if kind == "avatar":
         await avatar_processor.enqueue(resource_id)
+    elif kind == "voice":
+        await voice_processor.enqueue(resource_id)
     else:
         await create_blocked_job(resource_id, kind)
     return _resource(row)

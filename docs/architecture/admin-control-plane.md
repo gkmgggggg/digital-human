@@ -28,6 +28,7 @@ flowchart LR
         STATIC["/admin<br/>SPA 托管"]
         PROFILE["默认资源与人设快照解析"]
         AVATAR_JOB["形象预处理 worker"]
+        VOICE_JOB["音色注册 worker"]
     end
     RENDER["MuseTalk render<br/>:19004"]
     FLASH["FlashHead render<br/>:19005"]
@@ -42,7 +43,9 @@ flowchart LR
     PROFILE --> DB
     API --> FS[(本地资产目录)]
     API --> AVATAR_JOB
+    API --> VOICE_JOB
     AVATAR_JOB -- "MuseTalk 素材" --> RENDER
+    VOICE_JOB -- "参考音频 + 可选文本" --> TTS["CosyVoice TTS<br/>:19003"]
     AVATAR_JOB -- "FlashHead 参考图" --> FLASH
 ```
 
@@ -87,7 +90,8 @@ SQLite 保存元数据，资产文件保存在可配置本地目录。两者都�
 
 ```text
 avatar uploaded -> processing -> ready / failed
-voice or knowledge uploaded -> blocked / PROCESSOR_NOT_CONFIGURED
+voice uploaded -> processing -> ready / failed
+knowledge uploaded -> blocked / PROCESSOR_NOT_CONFIGURED
 processing -> failed
 ready <-> disabled
 any active state -> soft deleted -> retention cleanup
@@ -96,7 +100,10 @@ any active state -> soft deleted -> retention cleanup
 形象上传后由 app 的单 worker 根据 `render_backend` 异步流式提交给对应 render 实例。
 MuseTalk 生成 v1.5 特征、遮罩和基础帧；FlashHead 原子保存参考图与 manifest。对应产物完整
 后回写 `ready`，失败则回写稳定错误码和原因。
-音色注册和知识库索引尚未接入，仍保持 `blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且
+音色上传后由独立单 worker 流式提交到 tts-svc；参考文本存在时走 zero-shot，留空时走
+cross-lingual。tts-svc 原子持久化音频和注册表后，app 才将资源回写为 `ready`；失败回写
+`failed/VOICE_REGISTRATION_FAILED`。知识库索引尚未接入，仍保持
+`blocked / PROCESSOR_NOT_CONFIGURED`。只有已启用且
 `ready` 的资源可设为默认值。默认绑定资源在更换绑定前不可停用或删除；形象图片和视频通过
 鉴权资产端点在 Admin 内预览。
 

@@ -27,14 +27,67 @@ const avatar = {
   updatedAt: '2026-08-28T08:00:00Z',
 }
 
-function renderPage() {
+function renderPage(kind: 'avatar' | 'voice' = 'avatar') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><ResourcesPage kind="avatar" /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><ResourcesPage kind={kind} /></QueryClientProvider>)
 }
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('voice resources page', () => {
+  const voice = {
+    ...avatar,
+    id: 'vo_demo',
+    kind: 'voice',
+    name: '沉稳男声',
+    fileName: 'voice.wav',
+    mimeType: 'audio/wav',
+    renderBackend: null,
+    processingStatus: 'ready',
+    processingCode: null,
+  }
+
+  it('uses server pagination for voices', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 13, items: [voice] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 2, pageSize: 12, total: 13, items: [voice] }))
+    renderPage('voice')
+
+    await screen.findByText('沉稳男声')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/voices?page=1&pageSize=12')
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await waitFor(() => expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/voices?page=2&pageSize=12'))
+  })
+
+  it('allows creating a voice without reference text', async () => {
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:voice-preview'),
+      revokeObjectURL: vi.fn(),
+    })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }))
+      .mockResolvedValueOnce(jsonResponse(voice))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [voice] }))
+    renderPage('voice')
+
+    fireEvent.click(await screen.findByRole('button', { name: '创建音色' }))
+    fireEvent.change(screen.getByLabelText('资源名称'), { target: { value: '沉稳男声' } })
+    fireEvent.change(screen.getByLabelText(/选择 WAV/), {
+      target: { files: [new File(['voice'], 'voice.wav', { type: 'audio/wav' })] },
+    })
+    fireEvent.click(screen.getByLabelText('我确认已取得该声音的合法授权'))
+    fireEvent.submit(screen.getByRole('dialog', { name: '创建授权音色' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    const request = fetchMock.mock.calls[1][1]
+    expect(request?.body).toBeInstanceOf(FormData)
+    expect((request?.body as FormData).get('referenceText')).toBe('')
+  })
 })
 
 function jsonResponse(body: unknown) {

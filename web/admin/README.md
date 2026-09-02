@@ -32,7 +32,9 @@ pnpm dev:admin
 `/admin`（例如 <http://localhost:18080/admin/>）提供构建结果，不需要 5274 端口。
 
 上传形象会自动提交给 render-svc 执行 MuseTalk 预处理，页面轮询展示 `processing`、`ready`
-或 `failed`。音色和知识库在相应处理器接入前仍显示 `PROCESSOR_NOT_CONFIGURED`。未处理资源
+或 `failed`。音色上传后由 app 异步注册到 tts-svc，参考文本选填，并自动刷新为 `ready` 或
+`failed`；音色列表使用服务端分页。知识库在处理器接入前仍显示
+`PROCESSOR_NOT_CONFIGURED`。未处理资源
 不能设为会话默认值。
 
 ## 共享 UI 组件

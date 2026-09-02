@@ -36,7 +36,8 @@ RUN pip uninstall --yes deepspeed
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
-RUN pip install --no-cache-dir --no-deps .
+RUN pip install --no-cache-dir "python-multipart>=0.0.18" \
+    && pip install --no-cache-dir --no-deps .
 
 EXPOSE 9003
 HEALTHCHECK --interval=10s --timeout=3s --start-period=300s --retries=12 \

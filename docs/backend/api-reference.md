@@ -55,6 +55,7 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | LLM | `POST` | `/v1/abort` | 取消请求 |
 | TTS | `POST` | `/v1/tts/stream` | JSON → PCM 字节流 |
 | TTS | `GET` | `/v1/voices/{voice_id}/preview` | 参考音频文件（管理面） |
+| TTS | `POST` | `/v1/voices/{voice_id}/register` | 在线注册音色（管理面） |
 | TTS | `POST` | `/v1/abort` | 取消请求 |
 | render | `WS` | `/v1/render/stream` | 发言控制/PCM ↔ 持续 PCM/H.264 媒体流 |
 | render | `GET` | `/v1/avatars/{avatar_id}/preview` | 参考图片文件（管理面） |
@@ -109,9 +110,11 @@ POST、PUT、PATCH、DELETE 还必须在 `X-CSRF-Token` 中携带登录或会话
 render-svc 或 tts-svc 的预览接口取回。资源对象用 `previewUrl` 给出预览地址、
 `previewMimeType` 给出 MIME；上传资源是原文件的确切类型，内置资源只能给到 `image/*`
 或 `audio/*` 大类，确切格式由回源响应决定。知识库没有可回放素材，两个字段都为 `null`。
-形象上传后进入 `processing`，app 后台任务调用 render-svc 完成 MuseTalk 预处理；成功后自动
-变为 `ready`，失败时为 `failed/AVATAR_PREPROCESSING_FAILED`。音色和知识库资源在对应处理器
-接入前仍保持 `blocked/PROCESSOR_NOT_CONFIGURED`。非 `ready` 资源不能设为新会话默认值。
+形象上传后进入 `processing`，app 后台任务调用对应 render-svc 完成预处理；成功后自动变为
+`ready`，失败时为 `failed/AVATAR_PREPROCESSING_FAILED`。音色上传后同样进入 `processing`，
+后台任务调用 tts-svc 在线注册，成功为 `ready`，失败为
+`failed/VOICE_REGISTRATION_FAILED`。知识库仍保持 `blocked/PROCESSOR_NOT_CONFIGURED`。
+非 `ready` 资源不能设为新会话默认值。
 会话文本只从升级后开始记录，默认保留 30 天；原始音视频永不落库。
 
 人设版本列表支持 `page`/`pageSize` 服务端分页，响应额外提供当前 `published` 版本，确保翻页时
@@ -673,7 +676,17 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 `Content-Type` 由实际素材决定；zero-shot 音色回放其 `promptWav`。音色未注册、或注册了
 但没有本地素材（SFT 音色、配置漂移）一律返回 404。低频管理面接口，不参与实时链路。
 
-### 9.3 `POST /v1/abort`
+### 9.3 `POST /v1/voices/{voice_id}/register`
+
+请求使用流式 `multipart/form-data`：`file` 为参考音频，`promptText` 为最长 2000 字的选填
+字段；查询参数 `extension` 保留 `.wav`、`.flac`、`.mp3` 或 `.m4a` 扩展名。填写参考文本时
+走 zero-shot 且文本必须与音频逐字一致；留空时走 cross-lingual。成功后返回 `voiceId`、
+`status=ready` 和实际 `mode`，并原子持久化音频及 `voices.json`。
+
+app worker 采用至少一次提交；若 app 在 TTS 已落盘、但本地状态尚未回写时重启，重复 ID 的
+409 被视为该任务已经完成。其他 4xx/5xx 会回写 `failed/VOICE_REGISTRATION_FAILED`。
+
+### 9.4 `POST /v1/abort`
 
 ```json
 {
