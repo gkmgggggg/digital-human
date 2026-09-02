@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import logging
@@ -24,6 +25,7 @@ from .framing import EncodedFrame
 
 log = logging.getLogger(__name__)
 IDLE_LOOP_FILENAME = "idle_loop.mp4"
+IDLE_FINGERPRINT_FILENAME = "idle_loop.json"
 IDLE_RENDER_ATTEMPTS = 3
 # 每个形象的循环占几十 MB，只留最近用过的；被弹出的帧仍被在用会话持有，不会中断播放。
 IDLE_CACHE_AVATARS = 2
@@ -118,14 +120,14 @@ class FlashHeadBackend:
             self.infer_params,
             avatar_path,
             session_id,
-            idle_frames=self.cached_idle_frames(resolved_id, avatar_dir),
+            idle_frames=self.cached_idle_frames(resolved_id, avatar_dir, avatar_path),
         )
 
     def _warm_up_idle_loops(self) -> None:
         """启动时把已有形象的待机循环都准备好。
 
         生成必须发生在这里或形象预处理里，不能放到建流路径上：app 等 `session.ready`
-        只有 5 秒，而一段循环要推理二十秒以上。
+        只有 5 秒，而冷启动后的第一段循环实测就要 6 秒左右（后续每段约 2 秒）。
         """
         if self.settings.flashhead_idle_seconds <= 0:
             return
@@ -162,7 +164,9 @@ class FlashHeadBackend:
         except Exception:
             log.exception("FlashHead idle warm-up failed for %s", avatar_id)
 
-    def cached_idle_frames(self, avatar_id: str, avatar_dir: Path) -> list[np.ndarray]:
+    def cached_idle_frames(
+        self, avatar_id: str, avatar_dir: Path, avatar_path: Path
+    ) -> list[np.ndarray]:
         """取已就绪的待机循环，没有就退回静态底图。建流路径只能走这条，不能现场推理。"""
         target = self.settings.flashhead_idle_seconds * self.settings.fps
         if target <= 0:
@@ -172,7 +176,7 @@ class FlashHeadBackend:
             if cached is not None:
                 self._idle_cache.move_to_end(avatar_id)
                 return cached
-            frames = self._read_idle_cache(avatar_dir / IDLE_LOOP_FILENAME, target)
+            frames = self._read_idle_cache(avatar_dir, avatar_path, target)
             if frames is None:
                 log.warning(
                     "FlashHead avatar %s has no idle loop yet; falling back to a static frame",
@@ -195,8 +199,7 @@ class FlashHeadBackend:
             failures = self._idle_failures.get(avatar_id, 0)
             if failures >= IDLE_RENDER_ATTEMPTS:
                 return []
-            cache_file = avatar_dir / IDLE_LOOP_FILENAME
-            frames = self._read_idle_cache(cache_file, target)
+            frames = self._read_idle_cache(avatar_dir, avatar_path, target)
             if frames is None:
                 try:
                     frames = self._render_idle_frames(avatar_path, target)
@@ -210,7 +213,7 @@ class FlashHeadBackend:
                         IDLE_RENDER_ATTEMPTS,
                     )
                     return []
-                self._write_idle_cache(cache_file, frames)
+                self._write_idle_cache(avatar_dir, avatar_path, frames)
             self._remember_idle_frames(avatar_id, frames)
             return frames
 
@@ -281,8 +284,45 @@ class FlashHeadBackend:
         )
         return frames
 
-    def _read_idle_cache(self, path: Path, target: int) -> list[np.ndarray] | None:
+    def _idle_fingerprint(self, avatar_path: Path) -> dict[str, object]:
+        """待机循环的生成条件。任何一项变了，磁盘上的旧循环就不再代表当前配置。
+
+        分辨率和帧数不放进来：那两项能直接从缓存视频本身读出来。裁剪开关必须放进来，
+        它决定送进模型的是头肩特写还是整张参考图，而两种取景生成的循环分辨率相同。
+        """
+        return {
+            "source": avatar_path.name,
+            "sourceSha256": hashlib.sha256(avatar_path.read_bytes()).hexdigest(),
+            "useFaceCrop": self.settings.flashhead_use_face_crop,
+            "seed": self.settings.flashhead_seed,
+            "modelType": self.settings.flashhead_model_type,
+        }
+
+    def _idle_fingerprint_matches(self, avatar_dir: Path, avatar_path: Path) -> bool:
+        path = avatar_dir / IDLE_FINGERPRINT_FILENAME
+        try:
+            stored = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError:
+            # 指纹落地之前生成的循环没有旁文件，取景无从判断，重新生成一次。
+            return False
+        except (OSError, ValueError):
+            log.warning("discarding unreadable FlashHead idle fingerprint %s", path)
+            return False
+        try:
+            current = self._idle_fingerprint(avatar_path)
+        except OSError:
+            log.warning("cannot fingerprint FlashHead avatar source %s", avatar_path)
+            return False
+        return stored == current
+
+    def _read_idle_cache(
+        self, avatar_dir: Path, avatar_path: Path, target: int
+    ) -> list[np.ndarray] | None:
+        path = avatar_dir / IDLE_LOOP_FILENAME
         if not path.is_file():
+            return None
+        if not self._idle_fingerprint_matches(avatar_dir, avatar_path):
+            log.info("discarding FlashHead idle loop %s: it was rendered under other settings", path)
             return None
         try:
             with self.modules.av.open(str(path)) as container:
@@ -301,8 +341,14 @@ class FlashHeadBackend:
         log.info("reusing FlashHead idle loop cache %s (%d frames)", path, len(frames))
         return frames
 
-    def _write_idle_cache(self, path: Path, frames: list[np.ndarray]) -> None:
+    def _write_idle_cache(
+        self, avatar_dir: Path, avatar_path: Path, frames: list[np.ndarray]
+    ) -> None:
+        path = avatar_dir / IDLE_LOOP_FILENAME
+        fingerprint = avatar_dir / IDLE_FINGERPRINT_FILENAME
         staging = path.with_name(f"{path.name}.tmp")
+        # 指纹先失效再写视频：中途崩溃只会让下次重新生成，不会让旧指纹认领新循环。
+        fingerprint.unlink(missing_ok=True)
         try:
             # 落地名是 idle_loop.mp4.tmp，pyav 猜不出容器，必须显式指定。
             with self.modules.av.open(str(staging), mode="w", format="mp4") as container:
@@ -318,10 +364,14 @@ class FlashHeadBackend:
                     )
                 container.mux(stream.encode())
             staging.replace(path)
+            fingerprint.write_text(
+                json.dumps(self._idle_fingerprint(avatar_path), ensure_ascii=False), "utf-8"
+            )
         except Exception:
             # 缓存写不下去只影响下次启动速度，本次会话仍然用内存里的帧。
             log.exception("could not persist FlashHead idle loop cache %s", path)
             staging.unlink(missing_ok=True)
+            fingerprint.unlink(missing_ok=True)
 
 
 def _mean_frame_delta(frames: list[np.ndarray]) -> float:

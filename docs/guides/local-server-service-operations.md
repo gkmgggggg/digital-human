@@ -358,6 +358,35 @@ ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19005/health'
 `DH_RENDER_*` 变量要同步到服务器上对应的 env 文件，仓库里的
 `deploy/systemd/render.env.example` 和 `flashhead-render.env.example` 只是模板，不会自动生效。
 
+### 5.2.1 调整 FlashHead 画面取景
+
+FlashHead 的画面等于送进模型的那张 512×512 参考图。`DH_RENDER_FLASHHEAD_USE_FACE_CROP=true`
+会按人脸框外扩 2 倍裁剪，输出只剩头肩；要得到带身体的画面，把它设为 `false` 并换成近似 1:1、
+人物居中、取景到胸口或腰部以上的参考图。
+
+```bash
+# 1. 关闭人脸裁剪
+ssh yj@192.168.5.17 \
+  "sed -i 's/^DH_RENDER_FLASHHEAD_USE_FACE_CROP=.*/DH_RENDER_FLASHHEAD_USE_FACE_CROP=false/' \
+   ~/.config/digital-human/flashhead-render.env"
+
+# 2. 重启后确认待机循环按新设置重算（日志出现 discarding ... rendered under other settings）
+ssh yj@192.168.5.17 'systemctl --user restart dh-flashhead-render.service'
+ssh yj@192.168.5.17 'journalctl --user -u dh-flashhead-render.service -n 50 --no-pager | grep idle'
+ssh yj@192.168.5.17 'curl --fail --max-time 3 http://127.0.0.1:19005/health'
+```
+
+换参考图要在后台重新上传形象，不能覆盖服务器上已有形象目录里的 `source.png`：形象预处理对
+已就绪的同名形象直接跳过，不会重新落地素材。
+
+待机循环缓存 `idle_loop.mp4` 旁的 `idle_loop.json` 记录了参考图哈希、裁剪开关、seed 与模型
+类型，任何一项对不上都会重算，因此不需要手工删缓存。从没有该指纹文件的旧版本升级上来时，
+第一次启动会把所有形象的循环重算一遍。
+
+重算很快：2026-09-02 在目标机实测（lite 模型，`IDLE_SECONDS=4` 即每段 100 帧），第一段含冷启动
+约 5.9 秒，其余每段约 2.0 秒，6 个形象合计约 17 秒；从 `restart` 到 `/health` 就绪 40 秒，其中
+大头是模型加载而不是重算。加长 `DH_RENDER_FLASHHEAD_IDLE_SECONDS` 会按比例增加这个时间。
+
 ### 5.3 更新 app 代码后重启
 
 `dh-app.service` 直接用仓库里的 `services/app/.venv/bin/uvicorn` 启动，rsync 只同步源码，

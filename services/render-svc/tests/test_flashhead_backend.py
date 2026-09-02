@@ -128,8 +128,8 @@ def test_idle_loop_is_rendered_once_and_cached_per_avatar(tmp_path) -> None:
         return [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(target)]
 
     backend._render_idle_frames = render
-    backend._read_idle_cache = lambda _path, _target: None
-    backend._write_idle_cache = lambda _path, _frames: None
+    backend._read_idle_cache = lambda _dir, _source, _target: None
+    backend._write_idle_cache = lambda _dir, _source, _frames: None
 
     first = backend._ensure_idle_frames("a1", tmp_path, tmp_path / "source.png")
     second = backend._ensure_idle_frames("a1", tmp_path, tmp_path / "source.png")
@@ -166,8 +166,8 @@ def test_idle_loop_falls_back_to_static_frame_when_rendering_fails(tmp_path) -> 
         raise RuntimeError("cuda oom")
 
     backend._render_idle_frames = explode
-    backend._read_idle_cache = lambda _path, _target: None
-    backend._write_idle_cache = lambda _path, _frames: None
+    backend._read_idle_cache = lambda _dir, _source, _target: None
+    backend._write_idle_cache = lambda _dir, _source, _frames: None
 
     assert backend._ensure_idle_frames("a1", tmp_path, tmp_path / "source.png") == []
     # 首次 TorchDynamo 编译失败是偶发的，失败不进缓存，后续会话要能重试。
@@ -283,6 +283,108 @@ class _FakeContainer:
         self.muxed += 1
 
 
+class _FakeDecodedFrame:
+    def __init__(self, image: np.ndarray) -> None:
+        self.image = image
+
+    def to_ndarray(self, format: str) -> np.ndarray:
+        return self.image
+
+
+class _FakeDecodeContainer:
+    def __init__(self, frames: list[np.ndarray]) -> None:
+        self.frames = frames
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        return False
+
+    def decode(self, video: int = 0) -> list[_FakeDecodedFrame]:
+        return [_FakeDecodedFrame(image) for image in self.frames]
+
+
+def make_idle_backend(tmp_path, frames: list[np.ndarray], **overrides) -> FlashHeadBackend:
+    backend = FlashHeadBackend.__new__(FlashHeadBackend)
+    backend.settings = Settings(
+        runtime_root=str(tmp_path),
+        default_avatar_id="default",
+        sample_rate=24000,
+        render_sample_rate=16000,
+        fps=25,
+        batch_size=8,
+        max_concurrency=1,
+        queue_size=4,
+        bitrate=2_000_000,
+        port=19005,
+        backend="flashhead",
+        flashhead_idle_seconds=2,
+        **overrides,
+    )
+    height, width = frames[0].shape[:2]
+    backend.infer_params = {"width": width, "height": height}
+
+    def fake_open(path: str, mode: str = "r", format: str | None = None):
+        if mode == "w":
+            Path(path).write_bytes(b"video")
+            return _FakeContainer()
+        return _FakeDecodeContainer(frames)
+
+    backend.modules = SimpleNamespace(
+        av=SimpleNamespace(
+            open=fake_open,
+            VideoFrame=SimpleNamespace(from_ndarray=lambda image, format: image),
+        )
+    )
+    return backend
+
+
+def write_idle_loop(tmp_path, backend: FlashHeadBackend, frames: list[np.ndarray]) -> Path:
+    source = tmp_path / "source.png"
+    source.write_bytes(b"image")
+    backend._write_idle_cache(tmp_path, source, frames)
+    return source
+
+
+def test_idle_loop_is_reused_when_it_was_rendered_under_the_same_settings(tmp_path) -> None:
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(3)]
+    backend = make_idle_backend(tmp_path, frames)
+    source = write_idle_loop(tmp_path, backend, frames)
+
+    assert (tmp_path / "idle_loop.json").is_file()
+    assert backend._read_idle_cache(tmp_path, source, len(frames)) is not None
+
+
+def test_idle_loop_is_discarded_when_the_crop_setting_changes(tmp_path) -> None:
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(3)]
+    backend = make_idle_backend(tmp_path, frames)
+    source = write_idle_loop(tmp_path, backend, frames)
+    cropped = make_idle_backend(tmp_path, frames, flashhead_use_face_crop=True)
+
+    # 头肩取景与整图取景生成的循环分辨率相同，只有指纹能把两者区分开。
+    assert cropped._read_idle_cache(tmp_path, source, len(frames)) is None
+
+
+def test_idle_loop_is_discarded_when_the_reference_image_changes(tmp_path) -> None:
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(3)]
+    backend = make_idle_backend(tmp_path, frames)
+    source = write_idle_loop(tmp_path, backend, frames)
+    source.write_bytes(b"a different portrait")
+
+    assert backend._read_idle_cache(tmp_path, source, len(frames)) is None
+
+
+def test_idle_loop_without_a_fingerprint_is_regenerated(tmp_path) -> None:
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(3)]
+    backend = make_idle_backend(tmp_path, frames)
+    source = write_idle_loop(tmp_path, backend, frames)
+    (tmp_path / "idle_loop.json").unlink()
+
+    # 指纹落地之前生成的循环取景不明，只能重新生成一次。
+    assert backend._read_idle_cache(tmp_path, source, len(frames)) is None
+
+
 def test_idle_cache_is_written_with_an_explicit_container_format(tmp_path) -> None:
     backend = FlashHeadBackend.__new__(FlashHeadBackend)
     backend.settings = Settings(
@@ -313,7 +415,10 @@ def test_idle_cache_is_written_with_an_explicit_container_format(tmp_path) -> No
     )
     cache = tmp_path / "idle_loop.mp4"
 
-    backend._write_idle_cache(cache, [np.zeros((4, 4, 3), dtype=np.uint8)])
+    source = tmp_path / "source.png"
+    source.write_bytes(b"image")
+
+    backend._write_idle_cache(tmp_path, source, [np.zeros((4, 4, 3), dtype=np.uint8)])
 
     # 临时文件是 .mp4.tmp，pyav 无法从后缀推断容器，必须显式传 format。
     assert opened == [(f"{cache}.tmp", "w", "mp4")]
@@ -340,7 +445,7 @@ def test_building_a_session_never_renders_an_idle_loop(tmp_path) -> None:
     backend._idle_cache = OrderedDict()
     backend._idle_failures = {}
     backend._idle_lock = threading.Lock()
-    backend._read_idle_cache = lambda _path, _target: None
+    backend._read_idle_cache = lambda _dir, _source, _target: None
 
     def explode(*_args, **_kwargs):
         raise AssertionError("session setup must not run inference")
@@ -348,7 +453,7 @@ def test_building_a_session_never_renders_an_idle_loop(tmp_path) -> None:
     backend._render_idle_frames = explode
 
     # app 等 session.ready 只有 5 秒，一次完整推理要二十秒以上，建流路径只能读缓存。
-    assert backend.cached_idle_frames("a1", tmp_path) == []
+    assert backend.cached_idle_frames("a1", tmp_path, tmp_path / "source.png") == []
 
 
 def test_cached_idle_loop_is_reused_across_sessions(tmp_path) -> None:
@@ -373,14 +478,14 @@ def test_cached_idle_loop_is_reused_across_sessions(tmp_path) -> None:
     reads: list[int] = []
     loop = [np.zeros((4, 4, 3), dtype=np.uint8) for _ in range(50)]
 
-    def read(_path, _target):
+    def read(_dir, _source, _target):
         reads.append(1)
         return loop
 
     backend._read_idle_cache = read
 
-    first = backend.cached_idle_frames("a1", tmp_path)
-    second = backend.cached_idle_frames("a1", tmp_path)
+    first = backend.cached_idle_frames("a1", tmp_path, tmp_path / "source.png")
+    second = backend.cached_idle_frames("a1", tmp_path, tmp_path / "source.png")
 
     assert first is loop
     assert second is loop

@@ -299,7 +299,7 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
   >
     <label>资源名称<input name="name" required maxLength={160} placeholder={isVoice ? '例如：沉稳男声' : '例如：展厅讲解员'} /></label>
     <label>说明<textarea name="description" maxLength={2000} placeholder="记录素材用途、授权范围或拍摄版本" /></label>
-    {!isVoice ? <label>渲染后端<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
+    {!isVoice ? <label>渲染后端 {renderBackend === 'flashhead' ? <small>画面取景等于参考图构图；需近似 1:1、人物居中、取到胸口或腰部以上才会出现身体</small> : null}<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
       <option value="musetalk">MuseTalk（视频模板，稳定）</option>
       <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
     </select></label> : null}

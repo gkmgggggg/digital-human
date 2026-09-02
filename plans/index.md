@@ -14,6 +14,7 @@
 - [app 内部编排职责拆分](app-orchestration-responsibility-split.md)：已完成的内部重构，拆分输入、回复、Render 转发与会话运行时职责，不改变协议和用户行为。
 - [MuseTalk 与 SoulX-FlashHead 双渲染后端](dual-render-backends.md)：方案 A 已完成仓库实现与自动化验证，等待真实 GPU、长会话和打断延迟验收。
 - [音色自动注册与分页](voice-registration-and-pagination.md)：已完成参考文本选填、在线注册、状态回写和音色服务端分页，等待目标 GPU 听感与延迟验收。
+- [FlashHead 画面构图扩展到包含身体](flashhead-body-framing.md)：方案 A（关闭人脸裁剪、规范参考图构图、待机循环指纹失效）已实施，等待实机取景验收；竖版分辨率与合成贴回两条路线仍是备选。
 
 ## 新计划模板
 
