@@ -16,7 +16,7 @@ afterEach(cleanup)
 describe('LlmPanel', () => {
   it('accumulates deltas and shows the first-token metric', async () => {
     events.current = [
-      { event: 'meta', data: { endpoint: 'http://llm/v1', params: { model: 'Qwen3-14B-AWQ', enableThinking: false, speechConstraintsInjected: true } } },
+      { event: 'meta', data: { endpoint: 'http://llm/v1', params: { model: 'Qwen3-14B-AWQ', enableThinking: false, speechConstraintsInjected: false } } },
       { event: 'metric', data: { name: 'llm.first_token', valueMs: 182 } },
       { event: 'llm.delta', data: { text: '你' } },
       { event: 'llm.delta', data: { text: '好' } },
@@ -28,7 +28,7 @@ describe('LlmPanel', () => {
     await waitFor(() => expect(screen.getByText('你好')).toBeInTheDocument())
     expect(screen.getByText('182 ms')).toBeInTheDocument()
     expect(screen.getByText('Qwen3-14B-AWQ')).toBeInTheDocument()
-    expect(screen.getByText('已注入')).toBeInTheDocument()
+    expect(screen.getByText('未注入（不限长）')).toBeInTheDocument()
   })
 
   it('surfaces an in-stream error event', async () => {

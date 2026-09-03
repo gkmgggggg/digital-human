@@ -31,16 +31,23 @@ class LLMClient:
         *,
         session_id: str,
         utterance_id: str,
-        max_chars: int,
+        max_chars: int | None,
+        hard_limit_chars: int | None = None,
     ) -> AsyncIterator[str]:
-        payload = {
+        """max_chars 为 None 时不做任何长度约束，供自测探针观察模型原始输出。"""
+        payload: dict = {
             "model": self.model,
-            "messages": _with_speech_output_constraints(messages, max_chars),
+            "messages": list(messages),
             "stream": True,
-            "max_tokens": max(64, max_chars * 2),
             "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
             "metadata": {"sessionId": session_id, "utteranceId": utterance_id},
         }
+        if max_chars:
+            payload["messages"] = _with_speech_output_constraints(messages, max_chars)
+            # max_chars 是写进提示词的软目标，hard_limit_chars 是调用方实际会截断的位置。
+            # token 预算按后者给，否则模型刚超出软目标就被 max_tokens 掐断，冗余形同虚设。
+            budget_chars = max(max_chars, hard_limit_chars or max_chars)
+            payload["max_tokens"] = max(64, budget_chars * 2)
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort
         try:

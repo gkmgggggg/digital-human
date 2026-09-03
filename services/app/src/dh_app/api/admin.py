@@ -992,6 +992,7 @@ async def safe_settings(_principal: AdminPrincipal = Depends(require_admin)):
             "micSampleRate": settings.mic_sample_rate,
             "ttsSampleRate": settings.tts_sample_rate,
             "maxReplyChars": settings.max_reply_chars,
+            "replyHardLimitChars": settings.reply_hard_limit,
             "historyTurns": settings.history_turns,
             "segmentFirstMinChars": settings.seg_first_min_chars,
             "segmentCommaMinChars": settings.seg_comma_min_chars,

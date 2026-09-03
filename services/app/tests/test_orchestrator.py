@@ -169,13 +169,13 @@ def make_session():
     return session, control
 
 
-def make_orchestrator(*, asr=None, llm=None, tts=None, render=None):
+def make_orchestrator(*, asr=None, llm=None, tts=None, render=None, config=None):
     return PipelineOrchestrator(
         asr or FakeASR(),
         llm or FakeLLM(),
         tts or FakeTTS(),
         render or FakeRender(),
-        config=Settings(max_reply_chars=120),
+        config=config or Settings(max_reply_chars=120),
     )
 
 
@@ -220,6 +220,36 @@ async def test_text_runs_full_streaming_pipeline():
         ("user", "介绍一下你自己"),
         ("assistant", "你好，很高兴见到你。"),
     ]
+
+
+async def test_reply_truncates_at_hard_limit_not_soft_target():
+    """软目标只写进提示词，模型跑飞时按硬上限兜底截断。"""
+    config = Settings(max_reply_chars=10)
+    assert config.reply_hard_limit == 15
+    llm = FakeLLM(deltas=("啊" * 40,))
+    session, _ = make_session()
+    orchestrator = make_orchestrator(llm=llm, config=config)
+    await orchestrator.start_session(session)
+    await orchestrator.submit_text(session, "说很长的话")
+    await wait_for_reply(orchestrator, session)
+
+    current = session.interrupt.current
+    assert current is not None
+    assert current.full_text == "啊" * 15
+
+
+async def test_reply_truncates_at_explicit_hard_limit():
+    config = Settings(max_reply_chars=10, reply_hard_limit_chars=12)
+    llm = FakeLLM(deltas=("啊" * 40,))
+    session, _ = make_session()
+    orchestrator = make_orchestrator(llm=llm, config=config)
+    await orchestrator.start_session(session)
+    await orchestrator.submit_text(session, "说很长的话")
+    await wait_for_reply(orchestrator, session)
+
+    current = session.interrupt.current
+    assert current is not None
+    assert current.full_text == "啊" * 12
     await orchestrator.close_session(session)
 
 

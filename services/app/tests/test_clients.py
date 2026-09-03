@@ -123,6 +123,55 @@ async def test_llm_client_appends_speech_constraints_to_existing_system_prompt()
     await http.aclose()
 
 
+async def test_llm_client_sends_no_length_constraints_when_max_chars_is_none():
+    """自测探针路径：不注入口播约束、不发 max_tokens。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request):
+        payload = json.loads(request.content)
+        seen["payload"] = payload
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = LLMClient("http://llm/v1", "mock", client=http)
+    async for _ in client.stream(
+        [{"role": "system", "content": "你是助手"}, {"role": "user", "content": "hi"}],
+        session_id="s1",
+        utterance_id="u1",
+        max_chars=None,
+    ):
+        pass
+    assert "max_tokens" not in seen["payload"]
+    assert seen["payload"]["messages"][0]["content"] == "你是助手"
+    await http.aclose()
+
+
+async def test_llm_client_budgets_tokens_by_hard_limit():
+    """token 预算跟随硬截断，否则模型刚超软目标就被 max_tokens 掐断。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request):
+        payload = json.loads(request.content)
+        seen["max_tokens"] = payload["max_tokens"]
+        seen["system"] = payload["messages"][0]["content"]
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = LLMClient("http://llm/v1", "mock", client=http)
+    async for _ in client.stream(
+        [{"role": "user", "content": "hi"}],
+        session_id="s1",
+        utterance_id="u1",
+        max_chars=120,
+        hard_limit_chars=180,
+    ):
+        pass
+    assert seen["max_tokens"] == 360
+    # 提示词里的软目标不受硬上限影响
+    assert "不得超过 120 个字符" in seen["system"]
+    await http.aclose()
+
+
 async def test_tts_and_render_clients_parse_binary_streams():
     media = (
         Frame(FrameType.VIDEO_CONFIG, 0, b"cfg").encode()

@@ -74,7 +74,7 @@ PCM 为 s16le、16kHz、单声道。输入自然结束时发送文本控制消�
   "model": "Qwen3-14B-AWQ",
   "messages": [{"role":"user","content":"你好"}],
   "stream": true,
-  "max_tokens": 240,
+  "max_tokens": 360,
   "chat_template_kwargs": {"enable_thinking": false},
   "metadata": {
     "sessionId": "s_7b6fbfe2a248",

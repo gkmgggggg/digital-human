@@ -170,7 +170,7 @@ PNG/JPG 参考图，否则 422。
 | 方法 | 路径 | 请求体 |
 |---|---|---|
 | `POST` | `/debug/asr` | multipart：`file` + `sampleRate`(默认 16000) + `frameMs`(默认 20) + `realtime`(默认 true) |
-| `POST` | `/debug/llm` | JSON：`{text, systemPrompt?, maxChars?, history?}` |
+| `POST` | `/debug/llm` | JSON：`{text, systemPrompt?, history?}` |
 | `POST` | `/debug/tts` | JSON：`{text, voiceId, sampleRate?}` |
 | `POST` | `/debug/render` | JSON：`{avatarId, source: "tts"\|"silence", text?, voiceId?, silenceSeconds?}` |
 
@@ -201,6 +201,11 @@ PNG/JPG 参考图，否则 422。
 
 `render.frame.kind` 取 `audio` / `config` / `key` / `delta`，对应 framing 的
 `AUDIO` / `VIDEO_CONFIG` / `VIDEO_KEY` / `VIDEO_DELTA`。
+
+`/debug/llm` 是纯探针：不注入线上的口播长度约束、也不发 `max_tokens`，
+模型自然结束，看到的是原始输出，长度与格式都可能超出实时通话链路的表现
+（`meta.params.speechConstraintsInjected` 恒为 `false`）。
+线上的两级长度限制见 §8.1。
 
 #### 二进制载荷用 base64
 
@@ -422,7 +427,9 @@ POST /api/webrtc/offer/{sessionId}
 {"type":"llm.delta","text":"今天"}
 ```
 
-每条消息包含本次增量文本，不是累计全文。客户端按到达顺序拼接。服务端当前限制单轮最多 120 个字符，该值可通过 `DH_MAX_REPLY_CHARS` 调整。
+每条消息包含本次增量文本，不是累计全文。客户端按到达顺序拼接。服务端对单轮长度有两级限制：
+`DH_MAX_REPLY_CHARS`（默认 120）是写进 system prompt 的软目标，`DH_REPLY_HARD_LIMIT_CHARS`
+是编排层真正执行的硬截断，留空或 0 时按软目标的 1.5 倍推导（默认 180）。
 
 #### `speak.start`
 
@@ -692,7 +699,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
     {"role":"user","content":"你好"}
   ],
   "stream": true,
-  "max_tokens": 240,
+  "max_tokens": 360,
   "chat_template_kwargs": {"enable_thinking": false},
   "reasoning_effort": "none",
   "metadata": {
@@ -707,7 +714,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 | `model` | string | `DH_LLM_MODEL` |
 | `messages` | array | system prompt（自动追加长度与可朗读性约束）+ 最近会话历史 |
 | `stream` | boolean | 固定为 `true` |
-| `max_tokens` | integer | `max(64, max_reply_chars × 2)` |
+| `max_tokens` | integer | `max(64, 硬截断上限 × 2)`；默认硬截断 180，故为 360 |
 | `chat_template_kwargs.enable_thinking` | boolean | `DH_LLM_ENABLE_THINKING`；默认 `false`，实时通话关闭思考 |
 | `reasoning_effort` | string | 可选；仅在 `DH_LLM_REASONING_EFFORT` 非空时发送 |
 | `metadata.sessionId` | string | 链路关联 ID |
@@ -731,7 +738,9 @@ app 只读取 `choices[0].delta.content`，空 choices、无 content、结构化
 该字段。LLM 客户端会根据
 `DH_MAX_REPLY_CHARS` 向 system prompt 追加语音输出约束，要求模型控制字符数，
 并避免 emoji、颜文字、Markdown、代码、网址等不适合直接交给 TTS 的内容；
-编排层仍保留字符数硬截断作为兜底。
+编排层仍保留字符数硬截断作为兜底，截断位置由 `DH_REPLY_HARD_LIMIT_CHARS` 决定，
+默认比软目标高 50%。硬截断直接砍在字符中间且残句仍会送 TTS，因此长度应主要由
+提示词软目标控制，硬截断只用于防止模型跑飞。
 
 ### 8.2 `POST /abort`
 

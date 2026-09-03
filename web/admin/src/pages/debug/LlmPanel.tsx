@@ -35,13 +35,11 @@ function reduce(state: LlmState, event: DebugEvent): LlmState {
 export function LlmPanel() {
   const [text, setText] = useState('你好，请用一句话介绍你自己。')
   const [systemPrompt, setSystemPrompt] = useState('')
-  const [maxChars, setMaxChars] = useState('')
   const { state, metrics, error, running, run, stop } = useDebugRun(reduce, INITIAL)
 
   const submit = () => {
     const body: Record<string, unknown> = { text }
     if (systemPrompt.trim()) body.systemPrompt = systemPrompt
-    if (maxChars.trim()) body.maxChars = Number(maxChars)
     void run('/debug/llm', JSON.stringify(body))
   }
 
@@ -52,7 +50,7 @@ export function LlmPanel() {
       <PanelCard
         eyebrow="LLM PROBE"
         title="大模型单测"
-        caption="直连配置好的 OpenAI 兼容端点，实测首 token 延迟。模型与思考开关是服务启动参数，此处只回显、不可覆盖。"
+        caption="直连配置好的 OpenAI 兼容端点，实测首 token 延迟。模型与思考开关是服务启动参数，此处只回显、不可覆盖；不限制输出长度，看到的是模型原始结果。"
       >
         <div className="debug-form">
           <label>
@@ -66,17 +64,6 @@ export function LlmPanel() {
               value={systemPrompt}
               placeholder="留空则使用后端配置的系统提示词"
               onChange={(e) => setSystemPrompt(e.target.value)}
-            />
-          </label>
-          <label>
-            回复字数上限
-            <input
-              type="number"
-              min={0}
-              max={2000}
-              value={maxChars}
-              placeholder="留空则使用后端配置"
-              onChange={(e) => setMaxChars(e.target.value)}
             />
           </label>
           <div className="debug-actions">
@@ -113,7 +100,7 @@ export function LlmPanel() {
             </div>
             <div>
               <span>口播约束</span>
-              <code>{state.meta.params.speechConstraintsInjected ? '已注入' : '未注入'}</code>
+              <code>{state.meta.params.speechConstraintsInjected ? '已注入' : '未注入（不限长）'}</code>
             </div>
           </div>
         ) : null}

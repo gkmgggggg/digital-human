@@ -356,7 +356,6 @@ class ChatTurn(BaseModel):
 class LLMDebugRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     systemPrompt: str | None = Field(default=None, max_length=12000)
-    maxChars: int = Field(default=0, ge=0, le=2000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
@@ -392,7 +391,6 @@ async def _llm_events(
     utterance_id: str,
 ) -> AsyncIterator[str]:
     llm = orchestrator.llm
-    max_chars = body.maxChars or settings.max_reply_chars
     system = body.systemPrompt if body.systemPrompt is not None else settings.system_prompt
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     messages += [{"role": turn.role, "content": turn.content} for turn in body.history]
@@ -409,10 +407,9 @@ async def _llm_events(
                 "model": llm.model,
                 "enableThinking": llm.enable_thinking,
                 "reasoningEffort": llm.reasoning_effort,
-                "maxChars": max_chars,
-                # LLMClient 会把口播约束追加进 system 消息，不说明的话
-                # 运维会疑惑输出为何被截短、为何没有 Markdown。
-                "speechConstraintsInjected": True,
+                # 探针模式不注入口播约束、不发 token 预算，看到的就是模型原始输出；
+                # 不说明的话运维会以为这里复现了线上的长度行为。
+                "speechConstraintsInjected": False,
             },
         },
     )
@@ -420,7 +417,7 @@ async def _llm_events(
     text = ""
     async with aclosing(
         llm.stream(
-            messages, session_id=session_id, utterance_id=utterance_id, max_chars=max_chars
+            messages, session_id=session_id, utterance_id=utterance_id, max_chars=None
         )
     ) as deltas:
         async for delta in deltas:

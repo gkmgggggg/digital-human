@@ -78,13 +78,16 @@ class ReplyPipeline:
                 {"role": turn.role, "content": turn.text}
                 for turn in session.recent_history(self.config.history_turns)
             )
-            remaining = self.config.max_reply_chars
+            # 长度主要靠提示词软约束，remaining 只是防止模型跑飞的兜底。
+            hard_limit = self.config.reply_hard_limit
+            remaining = hard_limit
             first_delta = True
             async for delta in self.llm.stream(
                 messages,
                 session_id=session.id,
                 utterance_id=utterance_id,
                 max_chars=self.config.max_reply_chars,
+                hard_limit_chars=hard_limit,
             ):
                 if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                     return

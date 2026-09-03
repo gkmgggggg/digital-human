@@ -134,11 +134,15 @@ class FakeLLM:
         self._error = error
         self.messages = None
         self.max_chars: int | None = None
+        self.hard_limit_chars: int | None = None
         self.aborted: list[tuple[str, str]] = []
 
-    async def stream(self, messages, *, session_id, utterance_id, max_chars):
+    async def stream(
+        self, messages, *, session_id, utterance_id, max_chars, hard_limit_chars=None
+    ):
         self.messages = list(messages)
         self.max_chars = max_chars
+        self.hard_limit_chars = hard_limit_chars
         if self._error is not None:
             raise self._error
         for delta in self._deltas:
@@ -342,7 +346,7 @@ def test_llm_streams_deltas_and_first_token_metric(monkeypatch, tmp_path):
             client,
             "/api/admin/debug/llm",
             csrf,
-            json={"text": "你好", "systemPrompt": "你是助手", "maxChars": 50},
+            json={"text": "你好", "systemPrompt": "你是助手"},
         )
 
     assert [d["text"] for d in _pick(events, "llm.delta")] == ["你", "好", "呀"]
@@ -353,9 +357,11 @@ def test_llm_streams_deltas_and_first_token_metric(monkeypatch, tmp_path):
 
     meta = _pick(events, "meta")[0]
     assert meta["params"]["model"] == "Qwen3-14B-AWQ"
-    assert meta["params"]["speechConstraintsInjected"] is True
+    # 自测面板是探针：不注入口播约束、不发 token 预算
+    assert meta["params"]["speechConstraintsInjected"] is False
 
-    assert llm.max_chars == 50
+    assert llm.max_chars is None
+    assert llm.hard_limit_chars is None
     assert llm.messages[0] == {"role": "system", "content": "你是助手"}
     assert llm.messages[-1] == {"role": "user", "content": "你好"}
     assert llm.aborted
