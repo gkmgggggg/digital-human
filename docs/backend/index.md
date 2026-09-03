@@ -9,9 +9,23 @@
 媒体转发以及 Admin 控制面。Admin 共享 app 进程和部署边界，但不进入实时媒体队列；
 其 SQLite、资产文件和查询负载属于控制面。
 `asr-svc` 已实现 FunASR Runtime 协议网关与容器部署；`tts-svc` 已实现 CosyVoice 2
-协议网关、音色配置和 GPU 容器部署，尚待目标 GPU 实机验收；`render-svc` 已实现持续
-MuseTalk/NVENC 流服务，当前复用服务器既有运行时并待自包含 GPU 容器及正式性能验收；
-`llm-svc` 主要提供 vLLM 部署说明。所有下游必须按无状态、可取消、可重启的方式设计。
+协议网关、音色在线注册和 GPU 容器部署，尚待目标 GPU 实机验收；`render-svc` 已实现持续
+NVENC 流服务，并提供 MuseTalk 与 SoulX-FlashHead Lite 两个渲染后端，当前复用服务器既有
+运行时并待自包含 GPU 容器及正式性能验收；`llm-svc` 主要提供 vLLM 部署说明。
+所有下游必须按无状态、可取消、可重启的方式设计。
+
+## 渲染后端路由
+
+MuseTalk 与 FlashHead 是同一 render 协议的两个独立进程实例，分别由 `DH_RENDER_ENDPOINT`
+和 `DH_FLASHHEAD_RENDER_ENDPOINT` 配置，systemd 层面互斥部署。app 按形象元数据上的
+`renderBackend` 通过 `Settings.render_endpoint_for(backend)` 选择基址，这是唯一的分流点。
+
+- 后端差异止于 render-svc 进程内：接口路径、帧类型、PTS 单位、abort 语义和浏览器媒体协议
+  都不随后端变化，前端无需感知当前使用哪个后端。
+- 新增渲染后端时需同步三处：`Settings` 中的端点字段与 `render_endpoint_for()`、render-svc
+  的 `backend.py` 注册、以及 `deploy/systemd/` 的单元与环境示例。
+- 边界与取舍见 [ADR-0006](../architecture/decisions/0006-isolated-render-backends.md)，
+  MuseTalk 运行时入仓的原因见 [ADR-0007](../architecture/decisions/0007-vendor-musetalk-runtime.md)。
 
 ## 不可破坏的约束
 

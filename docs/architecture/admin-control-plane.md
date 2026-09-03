@@ -1,7 +1,7 @@
 # Admin 控制面架构
 
 > 状态：当前实现  
-> 最后复核：2026-08-28  
+> 最后复核：2026-09-02  
 > 关联决策：[ADR-0005](decisions/0005-admin-control-plane-in-app.md)
 
 ## 目标与边界

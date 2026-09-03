@@ -24,13 +24,20 @@
 
 | 路径 | 当前职责 |
 |---|---|
-| `services/app/` | FastAPI + asyncio + aiortc 后端；控制网关、会话状态、流水线编排和 WebRTC 媒体转发 |
-| `services/{asr,llm,tts,render}-svc/` | 下游推理服务契约与部署说明；不要假定已有完整推理实现 |
+| `services/app/` | FastAPI + asyncio + aiortc 后端；控制网关、会话状态、流水线编排、WebRTC 媒体转发和 Admin 控制面 |
+| `services/asr-svc/` | FunASR Runtime 协议网关；PCM 流入，识别结果与 VAD 流出 |
+| `services/tts-svc/` | CosyVoice 2 协议网关；分句文本入，24kHz PCM 流出，支持音色在线注册 |
+| `services/render-svc/` | 口型渲染与 NVENC 编码；MuseTalk 与 FlashHead 双后端，按形象分流 |
+| `services/llm-svc/` | 仅部署说明；推理由外部 OpenAI 兼容端点（vLLM）提供 |
 | `web/client/` | React 19 + TypeScript + Vite 对话客户端 |
 | `web/admin/` | React 19 + TypeScript + Vite 管理后台 |
 | `web/packages/shared/` | 前端共享协议类型、framing 与传输抽象 |
 | `shared/schemas/` | 控制 WebSocket、WebRTC 媒体帧和内部推理流协议 |
 | `assets/` | 人设与素材占位；模型权重、形象视频和音色不进入 Git |
+
+各服务均已实现协议网关与自动化测试，但 TTS、render 的真实 GPU 表现，以及首帧、打断和音画
+同步的实机延迟指标尚未验收。各需求项的准确实现状态以[产品需求与验收基线](docs/product/requirements.md)
+为准，不要以本表推断某项功能已通过实机验证。
 
 ## 本地开发
 

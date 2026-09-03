@@ -2,7 +2,7 @@
 
 > 状态：当前实现基线<br>
 > 版本：app v0.2.0 / 浏览器传输 v0.6 / 推理流协议 v0.5<br>
-> 最后复核：2026-09-01<br>
+> 最后复核：2026-09-02<br>
 > 实现：`services/app/src/dh_app/`
 
 本文覆盖当前仓库中的全部后端接口：app 对浏览器开放的 HTTP/WebSocket/WebRTC 接口，以及 app 调用 ASR、LLM、TTS、render 的内部流接口。
@@ -62,6 +62,11 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | render | `POST` | `/v1/abort` | 取消请求 |
 
 路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
+
+render 接口有两个部署实例：MuseTalk（`DH_RENDER_ENDPOINT`，默认 `:19004`）与 FlashHead
+（`DH_FLASHHEAD_RENDER_ENDPOINT`，默认 `:19005`）。两者实现同一套 render 接口，app 按形象的
+`renderBackend` 经 `Settings.render_endpoint_for()` 选择基址，接口路径与帧格式不随后端变化。
+详见 [ADR-0006](../architecture/decisions/0006-isolated-render-backends.md)。
 
 ## 3. HTTP 接口
 
@@ -131,6 +136,27 @@ render-svc 或 tts-svc 的预览接口取回。资源对象用 `previewUrl` 给�
 | `PATCH` | `/avatars/{resource_id}` | 修改 `name`、`description` 或 `enabled`；默认形象不可停用 |
 | `DELETE` | `/avatars/{resource_id}` | 软删除非内置、非默认形象，并立即从列表及预览端点隐藏 |
 | `GET` | `/assets/{resource_id}/content` | 以原 MIME 类型鉴权返回图片或视频，用于后台内预览；内置资源回源下游取回素材，下游不可用返回 503，下游无此素材返回 404 |
+
+#### 通用资源端点与别名关系
+
+`/avatars` 和 `/voices` 不是独立实现，而是通用资源端点 `/resources/{kind}` 的别名：
+两者的处理函数直接委托给同一组 `list_resources` / `upload_resource` / `patch_resource` /
+`delete_resource`。因此校验、分页、审计、默认绑定保护和软删除语义在专用路径与通用路径上完全一致。
+
+| 方法 | 路径 | 行为 |
+|---|---|---|
+| `GET` | `/resources/{kind}` | 分页查询该类未删除资源；`kind` 取 `avatar`、`voice` 或 `knowledge`。`page`/`pageSize`、`search`、`renderBackend` 语义同 `/avatars` |
+| `POST` | `/resources/{kind}` | multipart 上传并创建资源；`kind` 仅接受 `avatar` 与 `voice`，`knowledge` 由 `/knowledge-bases` 创建 |
+| `PATCH` | `/resources/{kind}/{resource_id}` | 修改 `name`、`description` 或 `enabled`；默认绑定资源不可停用（409） |
+| `DELETE` | `/resources/{kind}/{resource_id}` | 软删除；默认绑定资源（409）与内置资源 `external=true`（409）不可删除 |
+
+通用路径比别名多暴露两项能力：`kind=knowledge` 的查询，以及上传音色时的 `referenceText`
+与 `authorized` 表单字段（`POST /voices` 已固定传入这两项，`POST /avatars` 则固定不传）。
+上传校验按 `kind` 分支：音色必须 `authorized=true`，否则 422；FlashHead 形象只接受
+PNG/JPG 参考图，否则 422。
+
+管理后台前端当前只调用别名路径。新增管理客户端时优先使用别名，语义更窄且与后台一致；
+通用路径用于需要按 `kind` 参数化的场景。
 
 ## 4. 控制 WebSocket
 

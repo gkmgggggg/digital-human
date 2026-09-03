@@ -52,3 +52,5 @@
 - 这是 vendored 代码，**不要按个人偏好重构或格式化**，保持与上游的可比性。
 - 修改必须在本文件登记，便于日后与上游对比或升级。
 - 升级上游时重新做一次 import 闭包分析，模块集合可能变化。
+- 新增文件后用 `git status --ignored` 复核：仓库根 `.gitignore` 的 `models/`、`data/` 等
+  规则会静默吞掉此处的同名源码目录（`avatars/musetalk/models/` 已显式豁免）。

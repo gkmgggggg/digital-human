@@ -1,7 +1,7 @@
 # 系统架构规格
 
 > 状态：当前架构基线；未实现内容均显式标注  
-> 最后复核：2026-08-28
+> 最后复核：2026-08-31
 > 协议权威来源：`shared/schemas/`
 
 > 定稿决策：**4 类自研服务，render 可多实例** ｜ **WebRTC DataChannel 媒体 + 独立控制 WebSocket** ｜ **React + TS + Vite** ｜ **HTTP/SSE + 全双工 WebSocket 内部通信** ｜ **app 内置 Admin 控制面**

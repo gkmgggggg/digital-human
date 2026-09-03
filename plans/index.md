@@ -12,9 +12,12 @@
 - [连续发言媒体流水线](continuous-utterance-media.md)：已完成的阶段性方案；现由 ADR-0004 的会话级持续视频替代。
 - [麦克风降噪与数字人输出防回灌方案](audio-echo-noise-suppression.md)：P2 草案，规划采集能力校验、输出参考检测、ASR 状态门控和扬声器实机验收。
 - [app 内部编排职责拆分](app-orchestration-responsibility-split.md)：已完成的内部重构，拆分输入、回复、Render 转发与会话运行时职责，不改变协议和用户行为。
+- [数字人形象资源管理闭环](avatar-resource-management.md)：已完成的形象上传、后台预览、启停与软删除；成果已沉淀到 v0.2.1 发布记录。
+- [MuseTalk 形象预处理接入](avatar-preprocessing-integration.md)：已完成的异步预处理任务、状态回写与 render-svc 动态加载；FlashHead 后端的对应路径见双渲染后端计划。
 - [MuseTalk 与 SoulX-FlashHead 双渲染后端](dual-render-backends.md)：方案 A 已完成仓库实现与自动化验证，等待真实 GPU、长会话和打断延迟验收。
 - [音色自动注册与分页](voice-registration-and-pagination.md)：已完成参考文本选填、在线注册、状态回写和音色服务端分页，等待目标 GPU 听感与延迟验收。
 - [FlashHead 画面构图扩展到包含身体](flashhead-body-framing.md)：方案 A（关闭人脸裁剪、规范参考图构图、待机循环指纹失效）已实施，等待实机取景验收；竖版分辨率与合成贴回两条路线仍是备选。
+- [文档结构优化](documentation-structure-optimization.md)：P2 草案，补齐 `tests/index.md` 的前端 vitest 门禁、治理 `plans/` 状态与分组、同步 `AGENTS.md` 事实性描述、划清两份服务器指南边界。
 
 ## 新计划模板
 
