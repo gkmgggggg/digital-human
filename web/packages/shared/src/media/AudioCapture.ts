@@ -4,11 +4,21 @@
  * echoCancellation 必须开启：否则扬声器里数字人自己的声音会绕回麦克风，
  * 触发误打断 —— 数字人会不停打断自己。这是最容易翻车的一处。
  */
+
+/**
+ * worklet 走 `?url` 由 Vite 发射成带 hash 的资源，各 app 的 `base` 会自动套用
+ * （client 下是 `/assets/…`，admin 下是 `/admin/assets/…`）。
+ * 不能写死 `/mic-worklet.js` —— admin 挂在 `/admin/` 下会 404。
+ */
+import workletUrl from './mic-worklet.js?url'
+
 export interface AudioCaptureOptions {
   targetSampleRate: number
   frameMs: number
   onFrame: (pcm: Int16Array, ptsUs: number) => void
   onLevel?: (rms: number) => void
+  /** 覆盖 worklet 地址；留空则用 Vite 发射的资源地址。 */
+  workletUrl?: string
 }
 
 export class AudioCapture {
@@ -45,7 +55,7 @@ export class AudioCapture {
     })
 
     this.ctx = new AudioContext()
-    await this.ctx.audioWorklet.addModule('/mic-worklet.js')
+    await this.ctx.audioWorklet.addModule(this.opts.workletUrl ?? workletUrl)
 
     const source = this.ctx.createMediaStreamSource(this.stream)
     this.node = new AudioWorkletNode(this.ctx, 'mic-processor', {

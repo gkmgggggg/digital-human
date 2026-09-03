@@ -18,6 +18,7 @@ ADR 用于记录影响多个模块、长期维护成本较高或难以逆转的�
 - [ADR-0005：Admin 控制面保留在 app 并使用单节点持久化](0005-admin-control-plane-in-app.md)
 - [ADR-0006：渲染模型使用独立进程并由 app 按形象路由](0006-isolated-render-backends.md)
 - [ADR-0007：MuseTalk 推理代码纳入本仓库 vendor 目录](0007-vendor-musetalk-runtime.md)
+- [ADR-0008：服务自测通路使用 SSE 并复用生产推理客户端](0008-admin-debug-sse.md)
 
 ## 新建方式
 

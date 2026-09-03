@@ -12,6 +12,7 @@ const KnowledgePage = lazy(() => import('@/pages/KnowledgePage'))
 const PersonasPage = lazy(() => import('@/pages/PersonasPage'))
 const SessionsPage = lazy(() => import('@/pages/SessionsPage'))
 const SystemPage = lazy(() => import('@/pages/SystemPage'))
+const DebugPage = lazy(() => import('@/pages/DebugPage'))
 
 export default function App() {
   const location = useLocation()
@@ -37,6 +38,7 @@ export default function App() {
             <Route path="personas" element={<PersonasPage />} />
             <Route path="sessions" element={<SessionsPage />} />
             <Route path="system" element={<SystemPage />} />
+            <Route path="debug" element={<DebugPage />} />
           </Route>
         ) : null}
         <Route path="*" element={<Navigate to={auth.data ? '/' : '/login'} replace />} />

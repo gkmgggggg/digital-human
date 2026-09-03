@@ -38,6 +38,7 @@
 | WebSocket | `/ws/control` | 会话、状态、字幕、打断 | 已实现 |
 | `POST` | `/api/webrtc/offer/{session_id}` | WebRTC 非 trickle SDP offer/answer | 已实现 |
 | `GET/POST/...` | `/api/admin/*` | 管理后台鉴权、资源、会话、设置和审计 | 已实现 |
+| `POST` | `/api/admin/debug/{asr,llm,tts,render}` | 服务自测：对单个推理服务跑一次真实请求，SSE 回推事件与延迟测点 | 已实现 |
 | `GET/HEAD` | `/openapi.json` | FastAPI 自动生成的 HTTP OpenAPI | 框架自动提供 |
 | `GET/HEAD` | `/docs` | Swagger UI | 框架自动提供 |
 | `GET/HEAD` | `/docs/oauth2-redirect` | Swagger UI OAuth2 回调辅助页 | 框架自动提供，当前业务未使用 OAuth2 |
@@ -157,6 +158,83 @@ PNG/JPG 参考图，否则 422。
 
 管理后台前端当前只调用别名路径。新增管理客户端时优先使用别名，语义更窄且与后台一致；
 通用路径用于需要按 `kind` 参数化的场景。
+
+### 3.3 管理后台调试 API
+
+对**单个**推理服务跑一次真实推理，用于定位「哪一段不通、哪一段慢」。
+`GET /api/admin/services` 只做 `/health` 探活，回答不了这类问题。
+
+实现：`services/app/src/dh_app/api/admin_debug.py`，前缀 `/api/admin/debug`。
+鉴权与 `/api/admin` 其余写接口完全一致（会话 cookie + `X-CSRF-Token`）。
+
+| 方法 | 路径 | 请求体 |
+|---|---|---|
+| `POST` | `/debug/asr` | multipart：`file` + `sampleRate`(默认 16000) + `frameMs`(默认 20) + `realtime`(默认 true) |
+| `POST` | `/debug/llm` | JSON：`{text, systemPrompt?, maxChars?, history?}` |
+| `POST` | `/debug/tts` | JSON：`{text, voiceId, sampleRate?}` |
+| `POST` | `/debug/render` | JSON：`{avatarId, source: "tts"\|"silence", text?, voiceId?, silenceSeconds?}` |
+
+#### 响应：`text/event-stream`
+
+响应头带 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`（后者用于阻止 nginx 缓冲；
+被缓冲的话「流式」会退化成跑完一次性到达，延迟测点也就失去意义）。
+超过 10 秒无事件时补一行 `: ping` 注释作心跳。
+
+四个端点共用的事件：
+
+| event | data |
+|---|---|
+| `meta` | `{sessionId, utteranceId?, service, endpoint, params}`，握手后立即发出 |
+| `metric` | `{name, valueMs}`，**测到即发**，不等整个请求跑完 |
+| `counters` | 该服务的汇总计数，紧接在最后一个 `metric` 之后 |
+| `error` | `{code, message, service, retryable}` |
+| `done` | `{ok, durationMs, metrics}` |
+
+各服务专属事件与测点：
+
+| 服务 | 事件 | 测点（`metric.name`） |
+|---|---|---|
+| asr | `asr.event` `{type, text, atMs}` | `asr.first_event` `asr.vad_start` `asr.first_partial` `asr.first_final` `asr.total` |
+| llm | `llm.delta` `{text, atMs}` | `llm.first_token` `llm.total` |
+| tts | `tts.audio` `{b64, bytes, ptsUs, atMs}` | `tts.first_chunk` `tts.total` |
+| render | `render.frame` `{kind, ptsUs, bytes, b64, atMs}`、`render.speechEnded` | `render.session_ready` `tts.first_chunk` `render.first_config` `render.first_video` `render.first_audio` `render.speech_ended` `render.total` |
+
+`render.frame.kind` 取 `audio` / `config` / `key` / `delta`，对应 framing 的
+`AUDIO` / `VIDEO_CONFIG` / `VIDEO_KEY` / `VIDEO_DELTA`。
+
+#### 二进制载荷用 base64
+
+TTS 的 PCM 与 render 的 H.264 帧都以 base64 放在 SSE 的 `data` 里。
+render 默认约 2 Mbps 视频加 384 kbps 音频，base64 后约 405 KB/s，一次 6 秒探针约 3.2 MB ——
+内网运维工具，这个膨胀可以接受。
+
+选 SSE 而不是新开一条 WebSocket，是因为浏览器的 `WebSocket` 构造器无法设置请求头，
+走 WS 就得为 admin 的 cookie+CSRF 控制面另造一套 ticket 鉴权。详见
+[ADR 0008](../architecture/decisions/0008-admin-debug-sse.md)。
+
+#### 双层错误语义（重要）
+
+- **流开始之前**失败按普通 admin 接口返回：`401`/`403`/`404`/`409`/`413`/`422`，
+  响应体是 `{code, message, requestId}`。
+- **流开始之后** HTTP 状态已经是 `200`，任何失败只能以 `error` 事件出现在流里，
+  且不会再发 `done`。
+
+调用方必须同时处理这两层，只看 HTTP 状态码会把下游故障误判成成功。
+
+#### 其他约定
+
+- 会话 id 形如 `dbg_<hex12>`，utterance 为 `dbgu_<hex12>`。与真实会话的 `s_` / `u_`
+  前缀天然隔离，调试探针的 abort 打不到线上会话。
+- 渲染自测有**单并发闸门**：已有一次在跑时返回 `409`。`meta.params.liveSessions`
+  回显当前真实会话数，用于判断首帧指标是否被 GPU 争抢污染。
+- 四个端点都写审计（`debug.asr.run` / `debug.llm.run` / `debug.tts.run` /
+  `debug.render.run`，`objectType="debug"`）—— 它们真实消耗 GPU。
+- `POST /debug/asr` 只接受裸 s16le PCM 与 PCM WAV。管理页会先用浏览器的 WebAudio
+  把 mp3/m4a/ogg 解码重采样成 16kHz 单声道再上传，所以这个限制只对直接用 curl
+  的调用者可见。
+- LLM 的 `model` / `enable_thinking` / `reasoning_effort` 是客户端构造期参数，
+  调试接口只在 `meta` 回显、不可覆盖：自测跑的就是生产同一批客户端与同一份配置。
+- 上限：TTS 60 秒、render 30 秒，超出即停止并在 `counters.truncated` 标记。
 
 ## 4. 控制 WebSocket
 

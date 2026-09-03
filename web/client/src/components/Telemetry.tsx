@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
-import type { VideoRendererStats } from '@/media/VideoRenderer'
+import type { VideoRendererStats } from '@dh/shared/media'
 
 /**
  * 遥测面板。

@@ -19,7 +19,7 @@ digital-human/
 │       └── vendor/           纳入仓库管理的 MuseTalk 推理运行时代码
 ├── web/
 │   ├── client/               React 对话客户端
-│   ├── packages/shared/      前端协议类型和传输抽象
+│   ├── packages/shared/      前端协议类型、传输抽象与共用媒体构件（client 与 admin 共享）
 │   └── admin/                React 管理后台，生产由 app 同源托管
 ├── shared/
 │   ├── schemas/              跨端与下游协议权威来源

@@ -6,10 +6,11 @@
 
 | 范围 | 位置 | 命令 | 当前覆盖 |
 |---|---|---|---|
-| 后端 | `services/app/tests/` | `cd services/app && uv run pytest` | 状态机、分句、打断、framing、背压、WebRTC、编排、控制 WebSocket、admin 鉴权与资源管理 |
+| 后端 | `services/app/tests/` | `cd services/app && uv run pytest` | 状态机、分句、打断、framing、背压、WebRTC、编排、控制 WebSocket、admin 鉴权与资源管理、服务自测 SSE 与 PCM 解析 |
 | 后端静态检查 | `services/app/` | `cd services/app && uv run ruff check .` | Python 风格与基础静态规则 |
 | 前端类型 | `web/` | `cd web && pnpm typecheck` | 客户端和共享包类型 |
 | 前端构建 | `web/` | `cd web && pnpm build` | Vite/CSS/依赖与生产构建 |
+| 前端单测 | `web/admin/`、`web/packages/shared/` | `cd web && pnpm -r test` | admin API 客户端与 SSE 解析、共用 UI、资源与人设页、服务自测面板、`VideoRenderer` 解码门禁 |
 | ASR 服务 | `services/asr-svc/tests/` | `cd services/asr-svc && uv run pytest` | PCM 拆包/粘包、结果映射、VAD、abort 与桥接生命周期 |
 | ASR 静态检查 | `services/asr-svc/` | `cd services/asr-svc && uv run ruff check .` | Python 风格与基础静态规则 |
 | TTS 服务 | `services/tts-svc/tests/` | `cd services/tts-svc && uv run pytest` | 请求校验、音色配置、PCM 流和 abort 注册表 |
@@ -31,7 +32,7 @@
 |---|---|
 | 后端普通行为 | 相关 pytest + Ruff |
 | 会话、编排、传输、framing、打断 | 完整 pytest + Ruff |
-| 前端或共享 TypeScript | typecheck |
+| 前端或共享 TypeScript | typecheck；改动 admin/shared 逻辑时加 `pnpm -r test` |
 | CSS、依赖、Vite、构建配置 | typecheck + build |
 | 协议 | schema 校对 + 后端完整 pytest + 前端 typecheck/build + 两端回归测试 |
 | 首帧、背压、打断延迟 | 自动化检查 + 明确记录尚需的实机/GPU/延迟测试 |

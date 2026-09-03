@@ -54,6 +54,11 @@ export function setCsrfToken(token: string) {
   csrfToken = token
 }
 
+/** 供 sse.ts 复用同一份令牌 —— 流式请求走不了 api()，但 CSRF 约定必须一致。 */
+export function getCsrfToken(): string {
+  return csrfToken
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,

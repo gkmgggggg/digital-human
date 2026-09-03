@@ -1,5 +1,7 @@
 # 发布记录
 
+- [v0.2.4 — 管理后台服务自测](0.2.4-service-self-test.md)
+
 - [v0.2.3 — 音色注册闭环与 FlashHead 取景修正](0.2.3-voice-registration-and-framing.md)
 
 - [v0.2.2 — 内置形象与音色可预览](0.2.2-builtin-asset-preview.md)

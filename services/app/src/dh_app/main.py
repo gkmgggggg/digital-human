@@ -20,7 +20,7 @@ from .admin.service import (
     seed_admin_data,
 )
 from .admin.voice_processor import voice_processor
-from .api import admin, ws
+from .api import admin, admin_debug, ws
 from .config import settings
 from .session import registry
 
@@ -68,6 +68,7 @@ app.add_middleware(
 
 app.include_router(ws.router)
 app.include_router(admin.router)
+app.include_router(admin_debug.router)
 
 
 @app.middleware("http")

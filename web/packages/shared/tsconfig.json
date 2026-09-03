@@ -1,4 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // vite/client 提供 `?url` 导入的模块声明；dom-webcodecs 由 VideoRenderer.ts 的三斜线引用带入。
+    // 不要在本包自写 `declare module '*?url'` —— 会与 vite/client 的同名声明合并并报重复 default。
+    "types": ["vite/client"]
+  },
   "include": ["src"]
 }

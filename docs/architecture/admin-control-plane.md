@@ -29,6 +29,7 @@ flowchart LR
         PROFILE["默认资源与人设快照解析"]
         AVATAR_JOB["形象预处理 worker"]
         VOICE_JOB["音色注册 worker"]
+        DEBUG["/api/admin/debug<br/>服务自测 · SSE"]
     end
     RENDER["MuseTalk render<br/>:19004"]
     FLASH["FlashHead render<br/>:19005"]
@@ -47,10 +48,21 @@ flowchart LR
     AVATAR_JOB -- "MuseTalk 素材" --> RENDER
     VOICE_JOB -- "参考音频 + 可选文本" --> TTS["CosyVoice TTS<br/>:19003"]
     AVATAR_JOB -- "FlashHead 参考图" --> FLASH
+    O -- "SSE 事件与 base64 媒体" --> DEBUG
+    DEBUG -- "复用编排层的推理客户端" --> RT
+    DEBUG --> RENDER
+    DEBUG --> FLASH
+    DEBUG --> TTS
 ```
 
 Admin API 和对话 API 同源部署。生产由 FastAPI 托管 `web/admin/dist`；开发时 Admin
 使用独立 Vite 端口 `5274`，将 `/api` 代理到 app。
+
+服务自测通路对四个推理服务各跑一次真实推理，复用编排层持有的同一批推理客户端与同一份
+配置 —— 自测跑的就是生产在跑的东西，因此不会出现「自测通过但线上不通」。
+它走 SSE 而非新开 WebSocket，以复用既有的 Cookie + CSRF 鉴权面；
+取舍见 [ADR-0008](decisions/0008-admin-debug-sse.md)，接口见
+[后端接口参考 §3.3](../backend/api-reference.md)。
 
 形象资源保存 `render_backend`。形象处理 worker 与新会话都使用该字段选择独立 render
 endpoint；会话启动后使用快照值，不跟随后台修改。两个 render 实例共享协议但不共享 Python
@@ -123,6 +135,11 @@ cross-lingual。tts-svc 原子持久化音频和注册表后，app 才将资源�
 - 某个下游健康探测失败：总览仍返回其他服务状态；探测并行、短超时并短期缓存。
 - Admin 未配置或静态构建缺失：对话 API 和媒体链路仍可独立运行。
 - app 重启：启动时将未正常结束的历史会话标记为 `abandoned`，然后执行保留期清理。
+- 服务自测占用真实推理容量：渲染自测设单并发信号量，第二个请求返回 409；
+  响应的 `meta` 回显当前真实会话数，供判断首帧指标是否被 GPU 争抢污染。
+  自测的会话 id 使用 `dbg_` 前缀，与真实会话的 `s_` 隔离，其 abort 不可能打到线上会话。
+  四个自测端点都写审计。管理页断开连接会触发后端的取消路径，渲染会话在被 shield 的
+  收尾里关闭 —— 不 shield 的话 ASGI 断开会让收尾的第一个 await 立刻再次被取消，GPU 会被占死。
 
 ## 部署与扩展限制
 

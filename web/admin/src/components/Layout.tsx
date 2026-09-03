@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, BookOpenText, Bot, Boxes, ChevronLeft, ChevronRight, CircleGauge, LogOut, Menu, MessageSquareText, Settings2, UsersRound, X } from 'lucide-react'
+import { AudioLines, BookOpenText, Bot, Boxes, ChevronLeft, ChevronRight, CircleGauge, FlaskConical, LogOut, Menu, MessageSquareText, Settings2, UsersRound, X } from 'lucide-react'
 import { api } from '@/api'
 
 const nav = [
@@ -11,6 +11,7 @@ const nav = [
   { to: '/knowledge', label: '知识库', note: 'Knowledge', icon: BookOpenText },
   { to: '/personas', label: '人设与话术', note: 'Personas', icon: MessageSquareText },
   { to: '/sessions', label: '会话记录', note: 'Sessions', icon: UsersRound },
+  { to: '/debug', label: '服务自测', note: 'Self-Test', icon: FlaskConical },
   { to: '/system', label: '系统与审计', note: 'System', icon: Settings2 },
 ]
 

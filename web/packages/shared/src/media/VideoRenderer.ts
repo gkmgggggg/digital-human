@@ -1,8 +1,12 @@
+/// <reference types="dom-webcodecs" />
 /**
  * WebCodecs 硬解 H.264 → Canvas。
  *
  * 不用 <video> + MSE：MSE 需 fMP4 封装且内部缓冲不可控，会引入 300ms~1s 延迟。
  * WebCodecs 直接喂 NAL，延迟约 30~60ms。见 docs/architecture/system-specification.md §3.1。
+ *
+ * 三斜线引用是必需的：admin 的 tsconfig 写了显式 `types` 数组，
+ * 会关闭 @types 的自动包含，本文件在 admin 的 program 里会丢 VideoDecoder 等全局。
  */
 import { SyncClock } from './SyncClock'
 

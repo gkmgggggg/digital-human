@@ -12,10 +12,7 @@ import {
   type MediaFrame,
   type ServerMessage,
 } from '@dh/shared'
-import { AudioCapture } from '@/media/AudioCapture'
-import { AudioPlayer } from '@/media/AudioPlayer'
-import { SyncClock } from '@/media/SyncClock'
-import { VideoRenderer } from '@/media/VideoRenderer'
+import { AudioCapture, AudioPlayer, SyncClock, VideoRenderer } from '@dh/shared/media'
 import { useSession } from '@/store/session'
 
 const CONTROL_ORIGIN = location.origin.replace(/^http/, 'ws')

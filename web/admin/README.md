@@ -1,7 +1,7 @@
 # admin — 私有管理控制台
 
 React 19 + TypeScript + Vite + Tailwind v4 管理后台，覆盖运行总览、形象、音色、知识库、
-人设版本、会话记录、任务状态、默认资源和审计日志。
+人设版本、会话记录、服务自测、任务状态、默认资源和审计日志。
 
 ```bash
 cd web
@@ -37,6 +37,24 @@ pnpm dev:admin
 `PROCESSOR_NOT_CONFIGURED`。未处理资源
 不能设为会话默认值。
 
+## 服务自测页
+
+`/admin/debug` 对 ASR、LLM、TTS、数字人渲染各跑一次**真实**推理，用来定位是哪一段不通、
+哪一段慢；`/api/admin/services` 的 `/health` 探活回答不了这类问题。
+
+这是唯一进入媒体路径的管理页：TTS 与渲染面板复用 `@dh/shared/media` 的 `AudioPlayer`、
+`VideoRenderer` 与 `SyncClock`，ASR 面板复用同一个 `AudioCapture` —— 听到和看到的
+与对话客户端一致。因此有两条环境要求：
+
+- 渲染面板需要支持 WebCodecs 的 Chrome / Edge 94+，否则页面直接说明而不是静默失败。
+- 麦克风录音需要 https 或 localhost 安全上下文，否则录音按钮为禁用态。
+
+自测会真实占用 GPU。渲染自测同一时刻只允许一个（第二个请求返回 409），页面会显示
+当前有几个真实会话在跑。切换标签页或离开页面会立即中止请求并释放后端渲染会话。
+
+接口与 SSE 事件表见[后端接口参考 §3.3](../../docs/backend/api-reference.md)，
+传输与鉴权的取舍见 [ADR-0008](../../docs/architecture/decisions/0008-admin-debug-sse.md)。
+
 ## 共享 UI 组件
 
 页面级交互统一走 `src/components/ui.tsx`，新增页面直接复用，不要另起一套：
@@ -49,3 +67,6 @@ pnpm dev:admin
 | `Pager` | 分页控件，单页数据量以内自动隐藏 |
 | `SearchBox` | 列表搜索输入框 |
 | `MediaPreview` | 按 MIME 类型渲染图片、视频、音频或不可预览提示 |
+
+流式接口不能用 `api()`（它固定 `await response.json()`）。走 `src/sse.ts` 的
+`debugStream()`，它与 `api()` 共用同一份 CSRF 令牌与错误约定。
