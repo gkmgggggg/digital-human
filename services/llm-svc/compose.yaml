@@ -1,7 +1,7 @@
 # 由服务器上手工创建的 dh-llm-svc 容器反推而来（docker inspect，2026-09-01），
-# 参数与当时运行中的实例一致，用于把启动配置从"只存在于某次 docker run"变成可复现的文件。
+# 模型参数沿用当时运行中的实例；宿主机端口默认迁到 18001，避免与其他项目冲突。
 #
-# 与现网实例的唯一差异是显式设置了 memswap_limit：docs/guides/local-server-deployment.md §3
+# 显式设置 memswap_limit：docs/guides/local-server-deployment.md §3
 # 要求所有推理容器禁止参与 swap，asr-svc 与 tts-svc 已如此配置，这里对齐。
 services:
   llm-svc:
@@ -17,7 +17,7 @@ services:
       # 必开：人设 prompt 常驻，命中缓存后 prefill 几乎归零，是 4090D 上 TTFT 达标的关键
       - --enable-prefix-caching
       - --gpu-memory-utilization
-      - "0.85"
+      - "${LLM_GPU_MEMORY_UTILIZATION:-0.85}"
       # 对话场景够用，越短 TTFT 越低
       - --max-model-len
       - "8192"
@@ -28,7 +28,7 @@ services:
     volumes:
       - ${LLM_MODEL_DIR:-/home/yj/models/llm/Qwen3-14B-AWQ}:/model:ro
     ports:
-      - "18000:8000"
+      - "${LLM_HOST_PORT:-18001}:8000"
     deploy:
       resources:
         reservations:
@@ -43,7 +43,7 @@ services:
     memswap_limit: 16g
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\""]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 30s
       timeout: 5s
       start_period: 300s

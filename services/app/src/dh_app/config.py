@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     # ── 下游服务 ──
     asr_endpoint: str = "http://127.0.0.1:19001"
-    llm_endpoint: str = "http://127.0.0.1:18000/v1"
+    llm_endpoint: str = "http://127.0.0.1:18001/v1"
     llm_model: str = "Qwen3-14B-AWQ"
     llm_enable_thinking: bool = False
     llm_reasoning_effort: str = ""

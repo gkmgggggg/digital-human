@@ -62,7 +62,7 @@ OpenAPI 不描述控制 WebSocket 消息与 DataChannel 二进制 framing；完�
 | render | `GET` | `/v1/avatars/{avatar_id}/preview` | 参考图片文件（管理面） |
 | render | `POST` | `/v1/abort` | 取消请求 |
 
-路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
+路径由配置的服务基址与客户端相对路径拼接。默认 `DH_LLM_ENDPOINT=http://127.0.0.1:18001/v1`，因此 LLM 客户端的 `/chat/completions` 和 `/abort` 最终分别为 `/v1/chat/completions`、`/v1/abort`。
 
 render 接口有两个部署实例：MuseTalk（`DH_RENDER_ENDPOINT`，默认 `:19004`）与 FlashHead
 （`DH_FLASHHEAD_RENDER_ENDPOINT`，默认 `:19005`）。两者实现同一套 render 接口，app 按形象的
@@ -685,7 +685,7 @@ ASR 客户端提供该接口契约，但当前回复打断不会终止持续的�
 
 ## 8. LLM 内部接口
 
-默认基址：`DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1`
+默认基址：`DH_LLM_ENDPOINT=http://127.0.0.1:18001/v1`
 
 ### 8.1 `POST /chat/completions`
 

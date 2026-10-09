@@ -4,6 +4,7 @@
 
 ## 当前材料
 
+- [LLM 宿主机端口迁移与显存核验](llm-port-migration.md)：已完成 `18001` 迁移、app 配置同步、共享 GPU 显存预算调整和服务器健康/流式回复验证。
 - [技术方案与路线图](technical-roadmap.md)：早期总体方案、选型、里程碑、风险和待确认项；其中目标架构不代表全部已经实现。
 - [ASR 服务部署计划](asr-deployment.md)：FunASR Runtime、协议网关、目标机部署与实机验收。
 - [TTS 服务部署计划](tts-deployment.md)：CosyVoice 2 协议网关、GPU 容器、音色和实机验收。

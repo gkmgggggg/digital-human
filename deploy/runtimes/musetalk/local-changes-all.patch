@@ -11,7 +11,7 @@ index 301dc05..a8f579a 100644
 +DOUBAO_API_KEY=xxxxxxxx
 +
 +# Local OpenAI-compatible LLM (defaults shown below)
-+LIVETALKING_LLM_BASE_URL=http://127.0.0.1:18000/v1
++LIVETALKING_LLM_BASE_URL=http://127.0.0.1:18001/v1
 +LIVETALKING_LLM_MODEL=Qwen3-14B-AWQ
 +LIVETALKING_LLM_API_KEY=local-vllm
 +LIVETALKING_LLM_TEMPERATURE=0.4
@@ -116,7 +116,7 @@ index 9be5e19..f4494f8 100644
 +        from openai import DefaultHttpxClient, OpenAI
 +
 +        base_url = os.getenv(
-+            "LIVETALKING_LLM_BASE_URL", "http://127.0.0.1:18000/v1"
++            "LIVETALKING_LLM_BASE_URL", "http://127.0.0.1:18001/v1"
 +        ).rstrip("/")
 +        model = os.getenv("LIVETALKING_LLM_MODEL", "Qwen3-14B-AWQ")
          client = OpenAI(

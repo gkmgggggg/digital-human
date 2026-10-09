@@ -65,8 +65,8 @@ M0 通过不等于 M1 通过。自动打断的 AEC、防回声和概率阈值尚
 ```bash
 curl --fail http://192.168.5.17:18080/health
 curl --fail http://192.168.5.17:19001/health
-curl --fail http://192.168.5.17:18000/health
-curl --fail http://192.168.5.17:18000/v1/models
+curl --fail http://192.168.5.17:18001/health
+curl --fail http://192.168.5.17:18001/v1/models
 curl --fail http://192.168.5.17:19003/health
 curl --fail http://192.168.5.17:19004/health
 ```

@@ -15,7 +15,7 @@ DH_PORTS=(
   "19003 tts-svc"
   "19004 render-musetalk"
   "19005 render-flashhead"
-  "18000 llm-svc"
+  "${LLM_HOST_PORT:-18001} llm-svc"
 )
 
 die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }

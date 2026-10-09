@@ -188,7 +188,7 @@ export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24
 | 19003 | tts-svc | |
 | 19004 | MuseTalk render | 稳定默认后端 |
 | 19005 | FlashHead render | 可选独立实例，真实 GPU 验收前不作为默认 |
-| 18000 | llm-svc (vLLM) | |
+| 18001 | llm-svc (vLLM) | 默认宿主机端口；避开其他项目占用的 18000 |
 | 16333 | qdrant | |
 | 19000 | minio | |
 
@@ -321,22 +321,26 @@ app 与 TTS 同机运行时配置：
 DH_TTS_ENDPOINT=http://127.0.0.1:19003
 ```
 
-### 8.3 接入已有 dh-llm-svc
+### 8.3 启动与接入 dh-llm-svc
 
-恢复已创建的 vLLM 容器，并将 app 指向宿主机的 OpenAI 兼容端口：
+使用 Compose 配置启动 vLLM，并将 app 指向宿主机的 OpenAI 兼容端口。
+旧手工容器仍映射 `18000` 时，先按 [llm-svc README](../../services/llm-svc/README.md)
+备份并重建，`docker start` 不会应用新的端口。
 
 ```bash
-docker start dh-llm-svc
-curl --fail http://127.0.0.1:18000/health
+cd services/llm-svc
+docker compose up -d --no-deps llm-svc
+curl --fail http://127.0.0.1:18001/health
 ```
 
-该容器是手工 `docker run` 创建的，参数只存在于那一次命令里。`services/llm-svc/compose.yaml`
-已按 `docker inspect` 的结果落成文件，容器如需重建请改用 Compose，用法见
-[llm-svc README](../../services/llm-svc/README.md)。
+`services/llm-svc/compose.yaml` 已按历史手工容器的 `docker inspect` 结果落成文件，
+默认宿主机端口为 `18001`。共享 GPU 部署前重新核验空闲显存，按需设置
+`LLM_GPU_MEMORY_UTILIZATION`；Docker 的 `mem_limit` 限制 RAM，不限制显存。
+端口迁移与服务器验收进度见 [迁移计划](../../plans/llm-port-migration.md)。
 
 ```bash
 
-DH_LLM_ENDPOINT=http://127.0.0.1:18000/v1
+DH_LLM_ENDPOINT=http://127.0.0.1:18001/v1
 DH_LLM_MODEL=Qwen3-14B-AWQ
 DH_LLM_ENABLE_THINKING=false
 DH_LLM_REASONING_EFFORT=none

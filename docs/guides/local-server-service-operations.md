@@ -13,6 +13,10 @@ cAdvisor、DCGM Exporter 等公共监控服务。
 
 下表是 2026-09-01 的核验结果。每次操作前仍应执行第 2 节重新检查，因为运行状态可能变化。
 
+LLM 已于 2026-10-09 迁到 `18001` 并改用 Compose；服务器 `.env` 将 vLLM 显存预算设为
+`0.65`，与其他项目共用 GPU 1。部署值见 [LLM 部署说明](../../services/llm-svc/README.md)，
+验收与备份见 [迁移记录](../../plans/llm-port-migration.md)。`18000` 当前由其他项目使用，不纳入本项目启停。
+
 | 服务 | 托管方式 | 宿主机端口 | 说明 |
 |---|---|---:|---|
 | `dh-app.service` | 用户级 systemd | 18080 | FastAPI 网关与编排 |
@@ -21,7 +25,7 @@ cAdvisor、DCGM Exporter 等公共监控服务。
 | `dh-asr-svc` | Docker Compose | 19001 | ASR HTTP 协议服务 |
 | `dh-funasr-runtime` | Docker Compose | 无外部端口 | FunASR CPU Runtime，供 ASR 服务调用 |
 | `dh-tts-svc` | Docker Compose | 19003 | CosyVoice TTS，使用 GPU |
-| `dh-llm-svc` | 独立 Docker 容器 | 18000 | vLLM OpenAI 兼容服务，使用 GPU |
+| `dh-llm-svc` | Docker Compose | 18001 | vLLM OpenAI 兼容服务，使用 GPU |
 
 三个 systemd 单元都设置了 `MemoryMax` 与 `MemorySwapMax=0`（app 6 GB，两个渲染服务各
 20 GB），取值依据与 cgroup 委派前提见
@@ -141,7 +145,7 @@ docker ps --filter 'name=dh-' \
   --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 echo "== 健康检查 =="
-for port in 18000 18080 19001 19003 19004 19005; do
+for port in 18001 18080 19001 19003 19004 19005; do
   status=$(curl --silent --show-error --output /dev/null \
     --write-out '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/health" || true)
   printf '%s\tHTTP %s\n' "$port" "${status:-连接失败}"
@@ -153,8 +157,11 @@ nvidia-smi
 
 健康服务应返回 `HTTP 200`。端口含义如下：
 
+覆盖 `LLM_HOST_PORT` 时，同时同步 `DH_LLM_ENDPOINT`、以下手工检查命令和运行检查脚本的
+`LLM_HOST_PORT` 环境变量。
+
 ```text
-18000  LLM       18080  app       19001  ASR
+18001  LLM       18080  app       19001  ASR
 19003  TTS       19004  render(MuseTalk)
 19005  render(FlashHead)
 ```
@@ -165,7 +172,7 @@ nvidia-smi
 ### 2.2 检查端口和日志
 
 ```bash
-ss -ltnp | grep -E ':(18000|18080|19001|19003|19004|19005)\b' || true
+ss -ltnp | grep -E ':(18001|18080|19001|19003|19004|19005)\b' || true
 
 journalctl --user -u dh-app.service -u dh-render.service \
   -u dh-flashhead-render.service -n 100 --no-pager
@@ -220,7 +227,7 @@ systemctl --user disable --now dh-app.service dh-render.service \
 systemctl --user is-active dh-app.service dh-render.service \
   dh-flashhead-render.service || true
 docker ps --filter 'name=dh-'
-ss -ltn | grep -E ':(18000|18080|19001|19003|19004|19005)\b' \
+ss -ltn | grep -E ':(18001|18080|19001|19003|19004|19005)\b' \
   || echo '数字人服务端口已全部关闭'
 nvidia-smi
 ```
@@ -239,7 +246,8 @@ cd /home/yj/projects/digital-human/services/tts-svc
 docker compose start
 
 # 3. 启动 LLM 和 render（渲染后端二选一，见 1.1 节）
-docker start dh-llm-svc
+cd /home/yj/projects/digital-human/services/llm-svc
+docker compose up -d --no-deps llm-svc
 systemctl --user start dh-render.service              # MuseTalk，19004
 # systemctl --user start dh-flashhead-render.service  # FlashHead，19005
 
@@ -262,7 +270,7 @@ check_health() {
 }
 
 # 渲染端口跟随上一步启动的后端：MuseTalk 用 19004，FlashHead 换成 19005
-for port in 18000 19001 19003 19004; do
+for port in 18001 19001 19003 19004; do
   check_health "$port" || exit 1
 done
 
