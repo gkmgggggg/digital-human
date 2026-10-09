@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 import websockets
+from anyio import CancelScope
 
 from ..media.framing import HEADER_SIZE, MAX_PAYLOAD, FrameType, decode
 from .common import ServiceError, endpoint
@@ -30,15 +32,26 @@ class RenderSpeechEnded:
 RenderEvent = RenderFrame | RenderSpeechEnded
 
 
+class RenderCapacityError(ServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            "render",
+            "渲染服务并发容量已满，请等待上次自测资源回收后重试；"
+            "如有该后端的对话会话，请先结束会话（待机也占用渲染名额）",
+        )
+
+
 class RenderSessionStream:
     def __init__(
         self,
         connection: Any,
         *,
+        timeout_s: float = 30.0,
         on_close: Callable[[RenderSessionStream], None] | None = None,
     ) -> None:
         self._connection = connection
         self._on_close = on_close
+        self._timeout_s = timeout_s
         self._send_lock = asyncio.Lock()
         self._interrupt_waiters: dict[str, asyncio.Future[bool]] = {}
         self._closed = False
@@ -108,13 +121,20 @@ class RenderSessionStream:
         self._closed = True
         try:
             try:
-                await self._send_control("session.end")
+                # 服务端在释放模型线程与容量之后才关闭连接。主动先发 WS close
+                # 只会完成握手，不能保证 FlashHead 的唯一名额已可供下一次使用。
+                async with asyncio.timeout(self._timeout_s):
+                    await self._send_control("session.end")
+                    await self._connection.wait_closed()
             except (OSError, TimeoutError, websockets.WebSocketException):
                 pass
-            await self._connection.close()
         finally:
-            if self._on_close is not None:
-                self._on_close(self)
+            with CancelScope(shield=True):
+                try:
+                    await self._connection.close()
+                finally:
+                    if self._on_close is not None:
+                        self._on_close(self)
 
     def _resolve_interrupt(self, raw: str) -> bool:
         try:
@@ -186,6 +206,7 @@ class RenderClient:
             }
         )
         connection = None
+        session_ready = False
         try:
             connection = await self._connector(
                 f"{_websocket_endpoint(self.base_url, '/v1/render/stream')}?{query}",
@@ -197,19 +218,30 @@ class RenderClient:
             ready = await asyncio.wait_for(connection.recv(), timeout=min(5.0, self._timeout_s))
             if not isinstance(ready, str) or json.loads(ready).get("type") != "session.ready":
                 raise ServiceError("render", "render session did not become ready")
+            session_ready = True
         except ServiceError:
-            if connection is not None:
-                await connection.close()
             raise
         except (OSError, TimeoutError, websockets.WebSocketException) as exc:
-            if connection is not None:
-                await connection.close()
+            if (
+                isinstance(exc, websockets.ConnectionClosed)
+                and exc.rcvd is not None
+                and exc.rcvd.code == 1013
+                and exc.rcvd.reason == "render capacity exhausted"
+            ):
+                raise RenderCapacityError() from exc
             raise ServiceError("render", str(exc)) from exc
         except (json.JSONDecodeError, AttributeError) as exc:
-            if connection is not None:
-                await connection.close()
             raise ServiceError("render", "invalid render session readiness event") from exc
-        stream = RenderSessionStream(connection, on_close=self._sessions.discard)
+        finally:
+            # 取消可能发生在 WS 已连接但尚未 session.ready 的阶段，调用方还没有
+            # stream 可供清理。失败、超时和取消都由这里关闭，避免持续占住渲染额度。
+            if connection is not None and not session_ready:
+                with CancelScope(shield=True):
+                    with suppress(OSError, TimeoutError, websockets.WebSocketException):
+                        await RenderSessionStream(connection, timeout_s=self._timeout_s).close()
+        stream = RenderSessionStream(
+            connection, timeout_s=self._timeout_s, on_close=self._sessions.discard
+        )
         self._sessions.add(stream)
         return stream
 

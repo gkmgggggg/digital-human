@@ -13,7 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 from dh_render.backend import RenderedMedia
 from dh_render.config import Settings
 from dh_render.framing import HEADER, EncodedFrame, FrameType
-from dh_render.main import create_app
+from dh_render.main import ActiveStream, StreamRegistry, _stream_media_ws, create_app
 
 
 class FakeSession:
@@ -162,6 +162,48 @@ def test_websocket_stream_persists_across_idle_and_speech() -> None:
         while app.state.registry.count and time.monotonic() < deadline:
             time.sleep(0.01)
         assert app.state.registry.count == 0
+
+
+@pytest.mark.asyncio
+async def test_session_end_releases_capacity_before_server_closes_websocket() -> None:
+    """app 等待服务端关闭才能放行重跑：正常关闭必须代表资源已回收。"""
+    capacity = asyncio.Semaphore(1)
+    registry = StreamRegistry()
+    active = ActiveStream()
+    await registry.register("s1", active)
+
+    class ClosingSession(FakeSession):
+        def close(self) -> None:
+            assert capacity.locked()
+            super().close()
+
+    backend = FakeBackend(settings())
+    backend.session = ClosingSession()
+
+    class WebSocket:
+        closed = False
+
+        async def send_json(self, _payload) -> None:
+            return None
+
+        async def send_bytes(self, _payload) -> None:
+            return None
+
+        async def receive(self):
+            return {"type": "websocket.receive", "text": '{"type":"session.end"}'}
+
+        async def close(self, *, code: int) -> None:
+            assert code == 1000
+            assert backend.session.closed
+            assert not capacity.locked()
+            assert registry.count == 0
+            self.closed = True
+
+    websocket = WebSocket()
+    await _stream_media_ws(
+        websocket, backend, "default", "s1", active=active, registry=registry, capacity=capacity
+    )
+    assert websocket.closed
 
 
 def test_abort_interrupts_speech_without_closing_session() -> None:

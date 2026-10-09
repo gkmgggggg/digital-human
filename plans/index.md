@@ -19,6 +19,7 @@
 - [音色自动注册与分页](voice-registration-and-pagination.md)：已完成参考文本选填、在线注册、状态回写和音色服务端分页，等待目标 GPU 听感与延迟验收。
 - [FlashHead 画面构图扩展到包含身体](flashhead-body-framing.md)：方案 A（关闭人脸裁剪、规范参考图构图、待机循环指纹失效）已实施，等待实机取景验收；竖版分辨率与合成贴回两条路线仍是备选。
 - [管理后台服务自测](service-self-test.md)：已完成 ASR/LLM/TTS/render 四项单测页与调试 SSE API，等待目标 GPU 实机验收。
+- [渲染自测容量回收](render-self-test-capacity.md)：修复 FlashHead 停止或连续重跑时的回收竞态与建流取消泄漏，验证边界见计划。
 - [文档结构优化](documentation-structure-optimization.md)：P2 草案，补齐 `tests/index.md` 的前端 vitest 门禁、治理 `plans/` 状态与分组、同步 `AGENTS.md` 事实性描述、划清两份服务器指南边界。
 
 ## 新计划模板

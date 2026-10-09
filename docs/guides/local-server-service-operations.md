@@ -523,6 +523,29 @@ systemctl --user restart dh-render.service dh-app.service
 FlashHead 形象但只启动了 MuseTalk 时，会话建立和形象预处理都会失败在连接 `19005` 上。
 处理办法是改用与当前运行后端一致的形象，或按 1.1 节切换渲染服务。
 
+### 渲染自测提示 render capacity exhausted
+
+`received 1013 ... render capacity exhausted` 表示所选渲染实例的并发额度已用完。
+默认额度是 1，对话页即使待机也持续占用连接；FlashHead 的有状态模型管线要求
+`DH_RENDER_MAX_CONCURRENCY=1`，不能通过调高该值解决。
+
+停止自测或连续重跑也可能触发：旧版 app 会在服务端模型线程回收前释放自测闸门，
+建流等待 `session.ready` 时取消还可能遗漏连接关闭。修复后的 app 在回收期间返回
+`409` 或 SSE `CONFLICT`，等待服务端正常关闭后才完成自测；真正满额则提示可重试的
+`RENDER_BUSY`。更新 app 即可生效，不需要调整 render 并发配置。
+
+先结束该后端的对话会话并等待上一次自测回收，检查对应实例：
+
+```bash
+# FlashHead；MuseTalk 改用 19004 和 dh-render.service
+curl --fail http://127.0.0.1:19005/health
+journalctl --user -u dh-flashhead-render.service -n 100 --no-pager
+```
+
+`activeStreams` 是注册中的连接数，回收阶段可能已变为 0，但额度仍由清理中的模型 session
+占用；形象待机循环生成也会临时占用额度。若确认没有真实会话、长时间等待后仍然满额，
+可在维护窗口重启对应 render 服务回收旧版 app 留下的连接，再重试自测。
+
 ### GPU 显存没有释放
 
 ```bash

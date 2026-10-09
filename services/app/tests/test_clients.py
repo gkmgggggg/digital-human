@@ -2,8 +2,13 @@ import asyncio
 import json
 
 import httpx
+import pytest
+import websockets
+from anyio import CancelScope
+from websockets.frames import Close
 
 from dh_app.clients.asr import ASRClient, AudioChunk
+from dh_app.clients.common import ServiceError
 from dh_app.clients.llm import LLMClient
 from dh_app.clients.render import RenderClient, RenderFrame, RenderSpeechEnded
 from dh_app.clients.tts import TTSClient
@@ -200,6 +205,9 @@ async def test_tts_and_render_clients_parse_binary_streams():
         async def recv(self):
             return '{"type":"session.ready"}'
 
+        async def wait_closed(self):
+            return None
+
         def __aiter__(self):
             return self.results()
 
@@ -268,6 +276,9 @@ async def test_render_interrupt_waits_for_stream_ack():
         async def recv(self):
             return '{"type":"session.ready"}'
 
+        async def wait_closed(self):
+            return None
+
         async def send(self, message):
             if isinstance(message, str):
                 payload = json.loads(message)
@@ -310,3 +321,202 @@ async def test_render_interrupt_waits_for_stream_ack():
     await stream.close()
     await reader
     await client.close()
+
+
+async def test_render_close_waits_for_downstream_capacity_release():
+    """主动 WS close 会提前完成握手，必须先等服务端清理后的关闭。"""
+    from websockets.asyncio.server import serve
+
+    cleanup_started = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+    capacity = asyncio.Semaphore(1)
+
+    async def handler(connection):
+        assert not capacity.locked(), "上次自测仍占着 FlashHead 的唯一名额"
+        async with capacity:
+            await connection.send('{"type":"session.ready"}')
+            assert json.loads(await connection.recv()) == {"type": "session.end"}
+            cleanup_started.set()
+            await allow_cleanup.wait()
+        await connection.close()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        waiting_for_close = asyncio.Event()
+
+        class ObservedConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            async def recv(self):
+                return await self.connection.recv()
+
+            async def send(self, message):
+                await self.connection.send(message)
+
+            async def wait_closed(self):
+                waiting_for_close.set()
+                await self.connection.wait_closed()
+
+            async def close(self):
+                await self.connection.close()
+
+        async def connector(url, **kwargs):
+            return ObservedConnection(await websockets.connect(url, **kwargs))
+
+        client = RenderClient(f"http://127.0.0.1:{port}", connector=connector)
+        try:
+            stream = await client.open_session(
+                avatar_id="a1", session_id="s1", sample_rate=24000
+            )
+            closing = asyncio.create_task(stream.close())
+            try:
+                await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+                assert capacity.locked()
+                # 使用事件控制清理进度，不依赖实际线程回收时间。
+                observing = asyncio.create_task(waiting_for_close.wait())
+                try:
+                    await asyncio.wait({closing, observing}, return_when=asyncio.FIRST_COMPLETED)
+                    assert observing.done()
+                finally:
+                    observing.cancel()
+                    await asyncio.gather(observing, return_exceptions=True)
+                assert not closing.done()
+            finally:
+                allow_cleanup.set()
+                await closing
+            assert not capacity.locked()
+            rerun = await client.open_session(
+                avatar_id="a1", session_id="s2", sample_rate=24000
+            )
+            await rerun.close()
+        finally:
+            allow_cleanup.set()
+            await client.close()
+
+
+async def test_render_close_timeout_forces_connection_shutdown():
+    from dh_app.clients.render import RenderSessionStream
+
+    class Connection:
+        closed = False
+
+        async def send(self, _message):
+            return None
+
+        async def wait_closed(self):
+            raise TimeoutError("downstream cleanup stalled")
+
+        async def close(self):
+            self.closed = True
+
+    connection = Connection()
+    released = []
+    stream = RenderSessionStream(connection, on_close=released.append)
+    await stream.close()
+    await stream.close()
+    assert connection.closed
+    assert released == [stream]
+
+
+@pytest.mark.parametrize("cancel_scope", [False, True])
+async def test_render_cancelled_readiness_closes_unowned_connection(cancel_scope):
+    waiting = asyncio.Event()
+
+    class Connection:
+        closed = False
+        session_ended = False
+        resources_released = False
+
+        async def recv(self):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        async def send(self, message):
+            assert json.loads(message) == {"type": "session.end"}
+            self.session_ended = True
+
+        async def wait_closed(self):
+            await asyncio.sleep(0)
+            self.resources_released = True
+
+        async def close(self):
+            await asyncio.sleep(0)  # anyio 的取消作用域会在这里再次取消，清理需要 shield。
+            self.closed = True
+
+    connection = Connection()
+
+    async def connector(_url, **_kwargs):
+        return connection
+
+    client = RenderClient("http://render", connector=connector)
+    try:
+        if cancel_scope:
+            with CancelScope() as scope:
+                async def cancel():
+                    await waiting.wait()
+                    scope.cancel()
+
+                cancelling = asyncio.create_task(cancel())
+                try:
+                    await client.open_session(
+                        avatar_id="a1", session_id="s1", sample_rate=24000
+                    )
+                finally:
+                    await cancelling
+        else:
+            opening = asyncio.create_task(client.open_session(
+                avatar_id="a1", session_id="s1", sample_rate=24000
+            ))
+            await waiting.wait()
+            opening.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await opening
+        assert connection.closed
+        assert connection.session_ended
+        assert connection.resources_released
+        assert not client._sessions
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "reason", "capacity_error"),
+    [(1013, "render capacity exhausted", True), (1011, "inference failed", False)],
+)
+async def test_render_readiness_failure_is_actionable_and_closes_connection(
+    code, reason, capacity_error
+):
+    class Connection:
+        closed = False
+
+        async def recv(self):
+            close = Close(code, reason)
+            raise websockets.ConnectionClosedError(close, close, True)
+
+        async def send(self, _message):
+            close = Close(code, reason)
+            raise websockets.ConnectionClosedError(close, close, True)
+
+        async def close(self):
+            self.closed = True
+
+    connection = Connection()
+
+    async def connector(_url, **_kwargs):
+        return connection
+
+    client = RenderClient("http://render", connector=connector)
+    try:
+        with pytest.raises(ServiceError) as exc:
+            await client.open_session(avatar_id="a1", session_id="s1", sample_rate=24000)
+        if capacity_error:
+            assert "容量已满" in str(exc.value)
+            assert "回收" in str(exc.value)
+        else:
+            assert reason in str(exc.value)
+        assert exc.value.retryable is True
+        assert connection.closed
+        assert not client._sessions
+    finally:
+        await client.close()

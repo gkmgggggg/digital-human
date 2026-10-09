@@ -187,6 +187,10 @@ avatar_id=<avatar-id>&session_id=<session-id>&sample_rate=24000&format=s16le
 {"type":"session.ready"}
 ```
 
+渲染额度由活动连接占用，待机也不释放。额度已满时，服务接受 WebSocket 后以
+`1013`、reason `render capacity exhausted` 关闭，app 将其识别为可重试的容量拒绝。
+`DH_RENDER_MAX_CONCURRENCY` 默认 1；FlashHead 当前仅支持 1。
+
 app 使用文本消息标记发言边界；两个边界之间发送的二进制消息是连续 s16le PCM，WebSocket
 message 不代表 PCM 帧边界：
 
@@ -196,6 +200,11 @@ message 不代表 PCM 帧边界：
 {"type":"speech.interrupt","utteranceId":"u_4a11c07335ce"}
 {"type":"session.end"}
 ```
+
+`session.end` 终止整条连接。服务端先回收模型 session、后台线程和并发额度，再以
+`1000` 关闭 WebSocket。app 先发 `session.end` 并等待服务端关闭，不能把主动发起
+WebSocket 关闭后的握手完成当成容量已回收；超过下游超时后可以强制关闭。
+建流等待 `session.ready` 时取消或失败，也必须回收已连接但尚未交付的 WebSocket。
 
 render-svc 从连接就绪到 `session.end` 以固定帧率持续返回媒体记录。静默阶段只返回基础形象
 视频；说话阶段同时返回与视频帧对齐的 PCM 和口型视频。解析器不得依赖 WebSocket message

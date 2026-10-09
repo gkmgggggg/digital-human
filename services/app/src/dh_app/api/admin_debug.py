@@ -44,7 +44,7 @@ from ..admin.database import get_db
 from ..admin.models import AuditLog, Resource
 from ..clients.asr import AudioChunk
 from ..clients.common import ServiceError
-from ..clients.render import RenderFrame, RenderSpeechEnded
+from ..clients.render import RenderCapacityError, RenderFrame, RenderSpeechEnded
 from ..config import settings
 from ..media.framing import FrameType
 from ..media.pcm import decode_upload, iter_frames
@@ -141,6 +141,7 @@ async def _guarded(
     *,
     service: str,
     cleanup: Callable[[], Awaitable[None]],
+    gate: asyncio.Semaphore | None = None,
 ) -> AsyncIterator[str]:
     """三条收尾路径（正常 / 下游失败 / 取消）统一在此收口。
 
@@ -148,6 +149,21 @@ async def _guarded(
     触发 finally，不 shield 的话第一个 await 立刻再次被取消，下游会话就泄漏了
     —— 渲染侧泄漏意味着 GPU 被占死。先例见 api/ws.py 的 control_channel。
     """
+    # 闸门在流开始迭代时获取，覆盖下游清理。提前在 handler 获取的话，响应若
+    # 从未被迭代就无法释放；只在事件生成器里持有则会在 cleanup 前过早释放。
+    if gate is not None:
+        if gate.locked():
+            yield _sse(
+                "error",
+                {
+                    "code": "CONFLICT",
+                    "message": "已有渲染自测在进行中或正在回收资源，请稍后再试",
+                    "service": service,
+                    "retryable": True,
+                },
+            )
+            return
+        await gate.acquire()
     watch = _Stopwatch()
     ok = False
     try:
@@ -160,7 +176,7 @@ async def _guarded(
         yield _sse(
             "error",
             {
-                "code": "DOWNSTREAM_FAILED",
+                "code": "RENDER_BUSY" if isinstance(exc, RenderCapacityError) else "DOWNSTREAM_FAILED",
                 "message": str(exc),
                 "service": exc.service,
                 "retryable": exc.retryable,
@@ -176,13 +192,17 @@ async def _guarded(
             "error",
             {"code": "INTERNAL", "message": str(exc), "service": service, "retryable": False},
         )
-    else:
-        yield _sse("done", {"ok": True, "durationMs": watch.ms(), "metrics": watch.marks})
     finally:
         with CancelScope(shield=True):
-            await cleanup()
+            try:
+                await cleanup()
+            finally:
+                if gate is not None:
+                    gate.release()
         if not ok:
             log.debug("自测 %s 未正常完成", service)
+    if ok:
+        yield _sse("done", {"ok": True, "durationMs": watch.ms(), "metrics": watch.marks})
 
 
 async def _audit(
@@ -585,7 +605,7 @@ async def debug_render(
     if body.source == "tts" and not (body.text.strip() and body.voiceId.strip()):
         raise HTTPException(422, "TTS 驱动模式需要同时提供 text 与 voiceId")
     if _RENDER_GATE.locked():
-        raise HTTPException(409, "已有渲染自测在进行中，请稍后再试")
+        raise HTTPException(409, "已有渲染自测在进行中或正在回收资源，请稍后再试")
 
     backend = row.render_backend or "musetalk"
     session_id, utterance_id = _ids()
@@ -598,11 +618,13 @@ async def debug_render(
         if feeder is not None:
             feeder.cancel()
             await asyncio.gather(feeder, return_exceptions=True)
-        if body.source == "tts":
-            await orchestrator.tts.abort(session_id, utterance_id)
-        stream = state["stream"]
-        if stream is not None:
-            await stream.close()
+        try:
+            if body.source == "tts":
+                await orchestrator.tts.abort(session_id, utterance_id)
+        finally:
+            stream = state["stream"]
+            if stream is not None:
+                await stream.close()
 
     return _stream_response(
         _guarded(
@@ -616,6 +638,7 @@ async def debug_render(
             ),
             service="render",
             cleanup=cleanup,
+            gate=_RENDER_GATE,
         )
     )
 
@@ -630,163 +653,147 @@ async def _render_events(
     state: dict[str, Any],
 ) -> AsyncIterator[str]:
     rate = settings.tts_sample_rate
-    # handler 里已经查过一次闸门，但那之后隔了一次响应往返。这里再查一次收口那段窄
-    # 竞态：宁可给出明确错误，也不要让第二个请求静默排队几十秒。
-    # 闸门不能在 handler 里获取 —— 响应若从未被迭代，生成器的 finally 不会执行，
-    # 闸门就永久泄漏了。而 locked() 与 async with 之间没有 await，两者在事件循环里是原子的。
-    if _RENDER_GATE.locked():
-        yield _sse(
-            "error",
-            {
-                "code": "CONFLICT",
-                "message": "已有渲染自测在进行中，请稍后再试",
-                "service": "render",
-                "retryable": True,
+    yield _sse(
+        "meta",
+        {
+            "sessionId": session_id,
+            "utteranceId": utterance_id,
+            "service": "render",
+            "endpoint": settings.render_endpoint_for(backend),
+            "params": {
+                "avatarId": body.avatarId,
+                "renderBackend": backend,
+                "sampleRate": rate,
+                "source": body.source,
+                # 有真实会话在跑时，自测的首帧延迟会被 GPU 争抢污染。
+                "liveSessions": len(registry),
             },
-        )
-        return
-    async with _RENDER_GATE:
-        yield _sse(
-            "meta",
-            {
-                "sessionId": session_id,
-                "utteranceId": utterance_id,
-                "service": "render",
-                "endpoint": settings.render_endpoint_for(backend),
-                "params": {
-                    "avatarId": body.avatarId,
-                    "renderBackend": backend,
-                    "sampleRate": rate,
-                    "source": body.source,
-                    # 有真实会话在跑时，自测的首帧延迟会被 GPU 争抢污染。
-                    "liveSessions": len(registry),
-                },
-            },
-        )
+        },
+    )
 
-        stream = await orchestrator.render.for_backend(backend).open_session(
-            avatar_id=body.avatarId, session_id=session_id, sample_rate=rate
-        )
-        state["stream"] = stream
-        if m := watch.mark("render.session_ready"):
-            yield m
+    stream = await orchestrator.render.for_backend(backend).open_session(
+        avatar_id=body.avatarId, session_id=session_id, sample_rate=rate
+    )
+    state["stream"] = stream
+    if m := watch.mark("render.session_ready"):
+        yield m
 
-        await stream.start_speech(utterance_id)
+    await stream.start_speech(utterance_id)
 
-        # feeder 与 stream.events() 必须并发跑，但异步生成器只能有一个消费者，
-        # 所以 feeder 的测点经队列回传，由主循环统一 yield。
-        side: asyncio.Queue[str] = asyncio.Queue()
-        feeder = asyncio.create_task(
-            _feed_render(
-                stream,
-                watch=watch,
-                side=side,
-                body=body,
-                session_id=session_id,
-                utterance_id=utterance_id,
-                rate=rate,
-            ),
-            name=f"debug-render-feed:{session_id}",
-        )
-        state["feeder"] = feeder
+    # feeder 与 stream.events() 必须并发跑，但异步生成器只能有一个消费者，
+    # 所以 feeder 的测点经队列回传，由主循环统一 yield。
+    side: asyncio.Queue[str] = asyncio.Queue()
+    feeder = asyncio.create_task(
+        _feed_render(
+            stream,
+            watch=watch,
+            side=side,
+            body=body,
+            session_id=session_id,
+            utterance_id=utterance_id,
+            rate=rate,
+        ),
+        name=f"debug-render-feed:{session_id}",
+    )
+    state["feeder"] = feeder
 
-        counters = {
-            "configFrames": 0,
-            "keyFrames": 0,
-            "deltaFrames": 0,
-            "audioFrames": 0,
-            "videoBytes": 0,
-            "audioBytes": 0,
-        }
-        first_video_pts: int | None = None
-        last_video_pts: int | None = None
-        video_frames = 0
-        truncated = False
+    counters = {
+        "configFrames": 0,
+        "keyFrames": 0,
+        "deltaFrames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+    }
+    first_video_pts: int | None = None
+    last_video_pts: int | None = None
+    video_frames = 0
+    truncated = False
 
-        async with aclosing(stream.events()) as events:
-            iterator = events.__aiter__()
-            nxt = asyncio.ensure_future(iterator.__anext__())
-            try:
-                while True:
-                    # feeder 的测点走侧队列回传，每轮先排空再处理 render 事件。
-                    while not side.empty():
-                        yield side.get_nowait()
-                    # 只等 render 事件；短超时是为了让侧队列与超时上限也能被及时检查。
-                    await asyncio.wait({nxt}, timeout=0.2)
-                    if feeder.done() and (exc := feeder.exception()) is not None:
-                        raise exc
-                    if watch.ms() > MAX_RENDER_SECONDS * 1000:
-                        truncated = True
-                        break
-                    if not nxt.done():
-                        continue
+    async with aclosing(stream.events()) as events:
+        iterator = events.__aiter__()
+        nxt = asyncio.ensure_future(iterator.__anext__())
+        try:
+            while True:
+                # feeder 的测点走侧队列回传，每轮先排空再处理 render 事件。
+                while not side.empty():
+                    yield side.get_nowait()
+                # 只等 render 事件；短超时是为了让侧队列与超时上限也能被及时检查。
+                await asyncio.wait({nxt}, timeout=0.2)
+                if feeder.done() and (exc := feeder.exception()) is not None:
+                    raise exc
+                if watch.ms() > MAX_RENDER_SECONDS * 1000:
+                    truncated = True
+                    break
+                if not nxt.done():
+                    continue
 
-                    try:
-                        event = nxt.result()
-                    except StopAsyncIteration:
-                        break
-                    nxt = asyncio.ensure_future(iterator.__anext__())
+                try:
+                    event = nxt.result()
+                except StopAsyncIteration:
+                    break
+                nxt = asyncio.ensure_future(iterator.__anext__())
 
-                    if isinstance(event, RenderSpeechEnded):
-                        if m := watch.mark("render.speech_ended"):
-                            yield m
-                        yield _sse(
-                            "render.speechEnded",
-                            {
-                                "utteranceId": event.utterance_id,
-                                "finalPtsUs": event.final_pts_us,
-                                "atMs": watch.ms(),
-                            },
-                        )
-                        break
-
-                    assert isinstance(event, RenderFrame)
-                    kind = _FRAME_KIND.get(event.type)
-                    if kind is None:
-                        continue
-                    if kind == "audio":
-                        counters["audioFrames"] += 1
-                        counters["audioBytes"] += len(event.payload)
-                        if m := watch.mark("render.first_audio"):
-                            yield m
-                    else:
-                        counters["videoBytes"] += len(event.payload)
-                        if kind == "config":
-                            counters["configFrames"] += 1
-                            if m := watch.mark("render.first_config"):
-                                yield m
-                        else:
-                            counters["keyFrames" if kind == "key" else "deltaFrames"] += 1
-                            video_frames += 1
-                            if first_video_pts is None:
-                                first_video_pts = event.pts_us
-                            last_video_pts = event.pts_us
-                            if m := watch.mark("render.first_video"):
-                                yield m
+                if isinstance(event, RenderSpeechEnded):
+                    if m := watch.mark("render.speech_ended"):
+                        yield m
                     yield _sse(
-                        "render.frame",
+                        "render.speechEnded",
                         {
-                            "kind": kind,
-                            "ptsUs": event.pts_us,
-                            "bytes": len(event.payload),
-                            "b64": _b64(event.payload),
+                            "utteranceId": event.utterance_id,
+                            "finalPtsUs": event.final_pts_us,
                             "atMs": watch.ms(),
                         },
                     )
-            finally:
-                nxt.cancel()
-                with suppress(BaseException):
-                    await nxt
+                    break
 
-        total = watch.ms()
-        watch.marks["render.total"] = total
-        fps = None
-        if video_frames > 1 and first_video_pts is not None and last_video_pts is not None:
-            span = last_video_pts - first_video_pts
-            if span > 0:
-                fps = round((video_frames - 1) * 1_000_000 / span, 2)
-        yield _sse("metric", {"name": "render.total", "valueMs": total})
-        yield _sse("counters", {**counters, "measuredFps": fps, "truncated": truncated})
+                assert isinstance(event, RenderFrame)
+                kind = _FRAME_KIND.get(event.type)
+                if kind is None:
+                    continue
+                if kind == "audio":
+                    counters["audioFrames"] += 1
+                    counters["audioBytes"] += len(event.payload)
+                    if m := watch.mark("render.first_audio"):
+                        yield m
+                else:
+                    counters["videoBytes"] += len(event.payload)
+                    if kind == "config":
+                        counters["configFrames"] += 1
+                        if m := watch.mark("render.first_config"):
+                            yield m
+                    else:
+                        counters["keyFrames" if kind == "key" else "deltaFrames"] += 1
+                        video_frames += 1
+                        if first_video_pts is None:
+                            first_video_pts = event.pts_us
+                        last_video_pts = event.pts_us
+                        if m := watch.mark("render.first_video"):
+                            yield m
+                yield _sse(
+                    "render.frame",
+                    {
+                        "kind": kind,
+                        "ptsUs": event.pts_us,
+                        "bytes": len(event.payload),
+                        "b64": _b64(event.payload),
+                        "atMs": watch.ms(),
+                    },
+                )
+        finally:
+            nxt.cancel()
+            with suppress(BaseException):
+                await nxt
+
+    total = watch.ms()
+    watch.marks["render.total"] = total
+    fps = None
+    if video_frames > 1 and first_video_pts is not None and last_video_pts is not None:
+        span = last_video_pts - first_video_pts
+        if span > 0:
+            fps = round((video_frames - 1) * 1_000_000 / span, 2)
+    yield _sse("metric", {"name": "render.total", "valueMs": total})
+    yield _sse("counters", {**counters, "measuredFps": fps, "truncated": truncated})
 
 
 async def _feed_render(

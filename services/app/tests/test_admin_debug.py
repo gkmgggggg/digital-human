@@ -12,12 +12,13 @@ import struct
 
 import numpy as np
 import pytest
+from anyio import CancelScope
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from dh_app.api import admin_debug, ws
 from dh_app.clients.common import ServiceError
-from dh_app.clients.render import RenderFrame, RenderSpeechEnded
+from dh_app.clients.render import RenderCapacityError, RenderFrame, RenderSpeechEnded
 from dh_app.config import settings
 from dh_app.main import app
 from dh_app.media.framing import FrameType
@@ -529,6 +530,31 @@ def test_render_routes_to_declared_backend(monkeypatch, tmp_path):
     assert router.backend == "flashhead"
 
 
+def test_render_capacity_exhaustion_reports_busy_without_success(monkeypatch, tmp_path):
+    class BusyRouter(FakeRenderRouter):
+        async def open_session(self, **_kwargs):
+            raise RenderCapacityError()
+
+    router = BusyRouter(None)
+    _install(monkeypatch, render=router, tts=FakeTTS())
+    with _configured_client(monkeypatch, tmp_path) as client:
+        csrf = _login(client)
+        avatar_id = _make_avatar(client, csrf, backend="flashhead")
+        events = _stream(
+            client,
+            "/api/admin/debug/render",
+            csrf,
+            json={"avatarId": avatar_id, "source": "silence"},
+        )
+    error = _pick(events, "error")[0]
+    assert error["code"] == "RENDER_BUSY"
+    assert error["retryable"] is True
+    assert "回收" in error["message"]
+    assert router.backend == "flashhead"
+    assert not _pick(events, "done")
+    assert not admin_debug._RENDER_GATE.locked()
+
+
 def test_render_rejects_unknown_avatar(monkeypatch, tmp_path):
     _install(monkeypatch, render=FakeRenderRouter(FakeRenderStream([])), tts=FakeTTS())
     with _configured_client(monkeypatch, tmp_path) as client:
@@ -606,6 +632,7 @@ async def test_render_cancellation_releases_downstream(monkeypatch, tmp_path):
     state: dict = {"stream": None, "feeder": None}
 
     async def cleanup() -> None:
+        assert admin_debug._RENDER_GATE.locked(), "下游回收前不得放行下一次自测"
         feeder = state["feeder"]
         if feeder is not None:
             feeder.cancel()
@@ -624,6 +651,7 @@ async def test_render_cancellation_releases_downstream(monkeypatch, tmp_path):
         ),
         service="render",
         cleanup=cleanup,
+        gate=admin_debug._RENDER_GATE,
     )
 
     seen = 0
@@ -684,6 +712,7 @@ async def test_render_generator_fails_fast_when_gate_is_taken(monkeypatch):
                 ),
                 service="render",
                 cleanup=cleanup,
+                gate=admin_debug._RENDER_GATE,
             )
         ]
     finally:
@@ -693,3 +722,102 @@ async def test_render_generator_fails_fast_when_gate_is_taken(monkeypatch):
     assert "CONFLICT" in blob
     # 没建流就退出了，不应该有 meta 之后的任何渲染事件
     assert state["stream"] is None
+    assert "event: done" not in blob
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, RenderCapacityError()])
+async def test_render_gate_covers_cleanup_and_reports_completion_after_release(failure):
+    gate = asyncio.Semaphore(1)
+    cleanup_started = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+    chunks = []
+
+    async def body(_watch):
+        yield admin_debug._sse("meta", {"service": "render"})
+        if failure is not None:
+            raise failure
+
+    async def cleanup():
+        assert gate.locked()
+        cleanup_started.set()
+        await allow_cleanup.wait()
+
+    async def run():
+        async for chunk in admin_debug._guarded(
+            body, service="render", cleanup=cleanup, gate=gate
+        ):
+            chunks.append(chunk)
+
+    running = asyncio.create_task(run())
+    try:
+        await cleanup_started.wait()
+        assert gate.locked()
+        assert "event: done" not in "".join(chunks)
+        allow_cleanup.set()
+        await running
+    finally:
+        allow_cleanup.set()
+        await running
+    assert not gate.locked()
+    events = _parse_sse("".join(chunks))
+    if failure is None:
+        assert _pick(events, "done")[0]["ok"] is True
+    else:
+        assert _pick(events, "error")[0]["code"] == "RENDER_BUSY"
+        assert _pick(events, "error")[0]["retryable"] is True
+        assert not _pick(events, "done")
+
+
+@pytest.mark.asyncio
+async def test_render_cleanup_failure_still_releases_gate():
+    gate = asyncio.Semaphore(1)
+
+    async def body(_watch):
+        yield admin_debug._sse("meta", {"service": "render"})
+
+    async def cleanup():
+        assert gate.locked()
+        raise RuntimeError("cleanup failed")
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        async for _ in admin_debug._guarded(
+            body, service="render", cleanup=cleanup, gate=gate
+        ):
+            pass
+    assert not gate.locked()
+
+
+@pytest.mark.asyncio
+async def test_render_cancel_scope_keeps_gate_until_cleanup_finishes():
+    gate = asyncio.Semaphore(1)
+    waiting = asyncio.Event()
+    cleaned = False
+
+    async def body(_watch):
+        yield admin_debug._sse("meta", {"service": "render"})
+        waiting.set()
+        await asyncio.Event().wait()
+
+    async def cleanup():
+        nonlocal cleaned
+        assert gate.locked()
+        await asyncio.sleep(0)
+        assert gate.locked()
+        cleaned = True
+
+    with CancelScope() as scope:
+        async def cancel():
+            await waiting.wait()
+            scope.cancel()
+
+        cancelling = asyncio.create_task(cancel())
+        try:
+            async for _ in admin_debug._guarded(
+                body, service="render", cleanup=cleanup, gate=gate
+            ):
+                pass
+        finally:
+            await cancelling
+    assert cleaned
+    assert not gate.locked()

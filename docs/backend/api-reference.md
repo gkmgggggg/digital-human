@@ -188,7 +188,7 @@ PNG/JPG 参考图，否则 422。
 | `metric` | `{name, valueMs}`，**测到即发**，不等整个请求跑完 |
 | `counters` | 该服务的汇总计数，紧接在最后一个 `metric` 之后 |
 | `error` | `{code, message, service, retryable}` |
-| `done` | `{ok, durationMs, metrics}` |
+| `done` | `{ok, durationMs, metrics}`，下游清理完成后发送，`durationMs` 包含清理耗时 |
 
 各服务专属事件与测点：
 
@@ -230,8 +230,15 @@ render 默认约 2 Mbps 视频加 384 kbps 音频，base64 后约 405 KB/s，一
 
 - 会话 id 形如 `dbg_<hex12>`，utterance 为 `dbgu_<hex12>`。与真实会话的 `s_` / `u_`
   前缀天然隔离，调试探针的 abort 打不到线上会话。
-- 渲染自测有**单并发闸门**：已有一次在跑时返回 `409`。`meta.params.liveSessions`
-  回显当前真实会话数，用于判断首帧指标是否被 GPU 争抢污染。
+- 渲染自测有**单并发闸门**：已有一次在跑或正在回收下游资源时返回 `409`；
+  流开始时的竞争用 `error.code=CONFLICT` 表达，不再发送 `done`。闸门在下游清理后释放。
+  `meta.params.liveSessions` 回显当前真实会话数，用于判断首帧指标是否被 GPU 争抢污染。
+- 下游以 `1013 render capacity exhausted` 拒绝建流时，发送
+  `error.code=RENDER_BUSY`、`retryable=true`，提示等待上次自测回收或结束占用该后端的
+  对话会话。默认 render 并发额度为 1，待机连接也占用额度；FlashHead 必须保持单会话。
+  正常收尾发送 `session.end` 并等待 render-svc 清理后关闭连接，等待上限复用
+  `DH_DOWNSTREAM_TIMEOUT_S`，超时强制关闭。建流期间取消也执行同样的连接回收。
+  `render.total` 仍只度量探针事件处理，不包含收尾等待。
 - 四个端点都写审计（`debug.asr.run` / `debug.llm.run` / `debug.tts.run` /
   `debug.render.run`，`objectType="debug"`）—— 它们真实消耗 GPU。
 - `POST /debug/asr` 只接受裸 s16le PCM 与 PCM WAV。管理页会先用浏览器的 WebAudio

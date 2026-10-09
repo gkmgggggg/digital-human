@@ -59,6 +59,13 @@ PTS 对齐的 PCM。MuseTalk 的待机帧来自素材视频的镜像循环。Fla
 模型 session、特征上下文和 NVENC 编码器在会话内只创建一次；打断清空当前语音、提升推理 epoch
 并强制下一帧为 IDR，不关闭连接。
 
+`DH_RENDER_MAX_CONCURRENCY` 默认 1，待机连接与正在回收的模型 session 同样占用额度；
+FlashHead 当前强制为 1。满额时新连接收到 `1013 render capacity exhausted`。
+`session.end` 的正常收尾会先关闭模型 session、释放额度，再关闭 WebSocket。app 的渲染
+自测闸门覆盖这个回收阶段，等待服务端关闭后才完成自测；主动完成 WebSocket 关闭握手
+不能替代资源回收确认。运维排查见
+[服务器服务运维指南](../../docs/guides/local-server-service-operations.md#渲染自测提示-render-capacity-exhausted)。
+
 ## 开发验证
 
 ```bash
