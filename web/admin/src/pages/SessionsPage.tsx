@@ -5,7 +5,16 @@ import {
   api, formatDate, type Conversation, type ConversationDetail,
   type ConversationTurnRecord, type Page, type RoundLatency,
 } from '@/api'
-import { Card, ErrorState, Loading, PageHeader, QueryState, SearchBox, Status } from '@/components/ui'
+import { Card, Checkbox, DateTimePicker, ErrorState, Loading, PageHeader, QueryState, SearchBox, Select, Status } from '@/components/ui'
+
+const SESSION_STATES = [
+  { value: 'all', label: '全部状态' },
+  { value: 'listening', label: '聆听' },
+  { value: 'thinking', label: '思考' },
+  { value: 'speaking', label: '播报' },
+  { value: 'ended', label: '已结束' },
+  { value: 'abandoned', label: '异常结束' },
+] as const
 
 const STAGE_NAMES: Record<string, string> = {
   asr_final: 'ASR 确认等待', llm_first_delta: 'LLM 首字等待',
@@ -26,7 +35,7 @@ const BASELINE_NAMES: Record<string, string> = {
 export default function SessionsPage() {
   const [search, setSearch] = useState('')
   const deferredSearch = useDeferredValue(search)
-  const [state, setState] = useState('')
+  const [state, setState] = useState<typeof SESSION_STATES[number]['value']>('all')
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [startedAfter, setStartedAfter] = useState('')
   const [startedBefore, setStartedBefore] = useState('')
@@ -35,7 +44,7 @@ export default function SessionsPage() {
   const sessions = useQuery({
     queryKey: ['sessions', deferredSearch, state, errorsOnly, startedAfter, startedBefore],
     queryFn: () => {
-      const params = new URLSearchParams({ search: deferredSearch, state, errorsOnly: String(errorsOnly) })
+      const params = new URLSearchParams({ search: deferredSearch, state: state === 'all' ? '' : state, errorsOnly: String(errorsOnly) })
       if (startedAfter) params.set('startedAfter', new Date(startedAfter).toISOString())
       if (startedBefore) params.set('startedBefore', new Date(startedBefore).toISOString())
       return api<Page<Conversation>>(`/sessions?${params}`)
@@ -46,14 +55,10 @@ export default function SessionsPage() {
     <PageHeader eyebrow="CONVERSATION LEDGER" title="会话记录" description="逐轮查看对话文本、首输出延迟、打断与错误；原始音视频从不落库。" />
     <Card className="toolbar session-toolbar">
       <SearchBox value={search} placeholder="搜索会话 ID" onChange={setSearch} />
-      <select aria-label="会话状态" value={state} onChange={(e) => setState(e.target.value)}>
-        <option value="">全部状态</option><option value="listening">聆听</option>
-        <option value="thinking">思考</option><option value="speaking">播报</option>
-        <option value="ended">已结束</option><option value="abandoned">异常结束</option>
-      </select>
-      <label className="date-filter"><span>起</span><input type="datetime-local" value={startedAfter} onChange={(e) => setStartedAfter(e.target.value)} /></label>
-      <label className="date-filter"><span>止</span><input type="datetime-local" value={startedBefore} onChange={(e) => setStartedBefore(e.target.value)} /></label>
-      <label className="checkbox"><input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />只看错误</label>
+      <Select label="会话状态" value={state} options={SESSION_STATES} onValueChange={setState} />
+      <DateTimePicker label="开始时间" value={startedAfter} onChange={setStartedAfter} />
+      <DateTimePicker label="结束时间" value={startedBefore} onChange={setStartedBefore} />
+      <Checkbox label="只看错误" checked={errorsOnly} onCheckedChange={setErrorsOnly} />
     </Card>
     <Card className="table-card"><QueryState query={sessions} empty={{ title: '没有匹配的会话', description: '调整筛选条件，或完成一次新对话。' }}>{(data) => <div className="table-scroll">
       <table><thead><tr><th>会话</th><th>状态</th><th>资源快照</th><th>开始时间</th><th>错误</th><th /></tr></thead>

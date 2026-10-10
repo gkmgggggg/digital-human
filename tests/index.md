@@ -10,7 +10,7 @@
 | 后端静态检查 | `services/app/` | `cd services/app && uv run ruff check .` | Python 风格与基础静态规则 |
 | 前端类型 | `web/` | `cd web && pnpm typecheck` | 客户端和共享包类型 |
 | 前端构建 | `web/` | `cd web && pnpm build` | Vite/CSS/依赖与生产构建 |
-| 前端单测 | `web/admin/`、`web/packages/shared/` | `cd web && pnpm -r test` | admin API 客户端与 SSE 解析、共用 UI（含选择器键盘、焦点与 Esc 层级）、资源、默认绑定与人设页、会话逐轮延迟展示和详情轮询生命周期、服务自测面板、`VideoRenderer` 解码门禁 |
+| 前端单测 | `web/admin/`、`web/packages/shared/` | `cd web && pnpm -r test` | admin API 客户端与 SSE 解析、共用 UI（含选择器/日历键盘、焦点与 Esc 层级）、资源、默认绑定与人设页、会话筛选组合/时间转换/清除、逐轮延迟展示和详情轮询生命周期、服务自测面板、`VideoRenderer` 解码门禁 |
 | ASR 服务 | `services/asr-svc/tests/` | `cd services/asr-svc && uv run pytest` | PCM 拆包/粘包、结果映射、VAD、abort 与桥接生命周期 |
 | ASR 静态检查 | `services/asr-svc/` | `cd services/asr-svc && uv run ruff check .` | Python 风格与基础静态规则 |
 | TTS 服务 | `services/tts-svc/tests/` | `cd services/tts-svc && uv run pytest` | 请求校验、音色配置、PCM 流和 abort 注册表 |

@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/bricolage-grotesque';
+@import '@daypicker/react/style.css';
 
 :root {
   font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
@@ -229,7 +230,7 @@ code { color: #667068; font: 500 10px var(--mono); }
 .dialog-close { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border: 1px solid var(--line); color: #697169; background: #f4f3ee; cursor: pointer; }
 .dialog-close svg { width: 16px; }
 .dialog label, .setting-form label, .debug-form > label { display: grid; gap: 7px; margin-bottom: 15px; color: #5f665f; font-size: 11px; font-weight: 600; }
-.dialog input, .dialog textarea, .dialog select, .session-toolbar select, .debug-form input[type='number'], .debug-form textarea, .debug-form select { width: 100%; min-height: 42px; padding: 10px 11px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); outline: none; }
+.dialog input, .dialog textarea, .dialog select, .debug-form input[type='number'], .debug-form textarea, .debug-form select { width: 100%; min-height: 42px; padding: 10px 11px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); outline: none; }
 .dialog textarea, .debug-form textarea { min-height: 78px; resize: vertical; }
 .dialog .prompt-editor { min-height: 190px; font-family: var(--mono); font-size: 11px; line-height: 1.7; }
 .file-field { position: relative; display: flex !important; min-height: 112px; flex-direction: column; align-items: center; justify-content: center; gap: 7px !important; border: 1px dashed #aeb7af; background: #f5f5f0; cursor: pointer; transition: border-color .18s ease, background .18s ease; }
@@ -307,10 +308,51 @@ code { color: #667068; font: 500 10px var(--mono); }
 .published-note { display: flex; align-items: center; gap: 5px; color: var(--teal); font-size: 9px; }
 .published-note svg { width: 13px; }
 
-.session-toolbar { flex-wrap: wrap; justify-content: flex-start; }
-.session-toolbar select { width: 170px; min-height: 39px; padding: 7px 10px; font-size: 11px; }
-.date-filter { display: flex; min-height: 39px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--line); color: #858b84; background: #fff; font-size: 9px; }
-.date-filter input { width: 142px; border: 0; outline: 0; color: #5e655f; background: transparent; font-size: 9px; }
+.session-toolbar { flex-wrap: wrap; justify-content: flex-start; gap: 12px; }
+.session-toolbar .search-box { flex: 1 1 220px; min-width: 0; min-height: 42px; border-color: var(--line-strong); border-radius: 3px; }
+.session-toolbar > .select-trigger { width: 150px; min-height: 42px; margin-right: 0; }
+.datetime-trigger { display: flex; width: 238px; min-height: 42px; flex: 0 0 auto; align-items: center; gap: 9px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); background: #fff; text-align: left; cursor: pointer; }
+.datetime-trigger:hover, .datetime-trigger[data-state='open'], .check-field:hover { border-color: #648c7d; }
+.datetime-trigger:focus-visible, .check-control:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+.datetime-trigger > svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.datetime-trigger-copy { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
+.datetime-trigger-copy small { font-size: 10px; }
+.datetime-trigger-copy > span { color: #92998f; font: 450 11px var(--mono); }
+.datetime-trigger.has-value .datetime-trigger-copy > span { color: var(--ink); }
+.datetime-trigger .datetime-chevron { width: 12px; height: 12px; flex-basis: 12px; transition: transform .18s ease; }
+.datetime-trigger[data-state='open'] .datetime-chevron { transform: rotate(180deg); }
+.datetime-popover { z-index: 60; display: flex; width: 320px; max-width: calc(100vw - 24px); max-height: var(--radix-popover-content-available-height); flex-direction: column; overflow: hidden; padding: 16px; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--ink); background: var(--paper-strong); box-shadow: 0 15px 40px rgb(24 35 28 / .16); }
+.datetime-heading { display: flex; flex-shrink: 0; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.datetime-calendar { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.datetime-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.datetime-heading > span { color: var(--muted); font-size: 10px; }
+.datetime-popover .rdp-root { --rdp-accent-color: var(--teal); --rdp-accent-background-color: var(--teal-soft); --rdp-day-height: 36px; --rdp-day-width: 36px; --rdp-day_button-height: 34px; --rdp-day_button-width: 34px; --rdp-day_button-border-radius: 3px; --rdp-selected-border: 1px solid var(--teal); --rdp-nav_button-height: 30px; --rdp-nav_button-width: 30px; --rdp-nav-height: 38px; --rdp-outside-opacity: .35; margin-inline: auto; font-size: 12px; }
+.datetime-popover .rdp-months { justify-content: center; }
+.datetime-popover .rdp-month_caption { align-items: center; font-size: 12px; font-weight: 600; }
+.datetime-popover .rdp-month_grid { width: auto; white-space: normal; }
+.datetime-popover .rdp-weekday { height: auto; border: 0; color: var(--muted); background: transparent; font: 450 10px/1.4 var(--display); letter-spacing: 0; text-transform: none; }
+.datetime-popover .rdp-day { padding: 0; border: 0; color: var(--ink); font-size: 12px; }
+.datetime-popover .rdp-week:hover { background: transparent; }
+.datetime-popover .rdp-day_button:hover { background: var(--teal-soft); }
+.datetime-popover .rdp-selected .rdp-day_button { color: #fff; background: var(--teal); font-weight: 600; }
+.datetime-popover .rdp-today:not(.rdp-selected) .rdp-day_button { color: var(--teal); box-shadow: inset 0 -2px var(--teal); }
+.datetime-popover .rdp-button_next, .datetime-popover .rdp-button_previous { border: 1px solid var(--line); border-radius: 3px; }
+.datetime-popover .rdp-button_next:hover, .datetime-popover .rdp-button_previous:hover { background: var(--teal-soft); }
+.datetime-popover .rdp-chevron { width: 15px; height: 15px; }
+.datetime-time { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 11px; }
+.datetime-time > span { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.datetime-time svg { width: 14px; height: 14px; }
+.datetime-time input { width: 118px; min-height: 34px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--ink); background: #fff; font: 500 12px var(--mono); }
+.datetime-time input:disabled { opacity: .45; cursor: not-allowed; }
+.datetime-hint { flex-shrink: 0; margin: 10px 0 14px; color: var(--muted); font-size: 9px; }
+.datetime-actions { display: flex; flex-shrink: 0; justify-content: space-between; gap: 10px; }
+.datetime-actions .button { min-height: 34px; padding-inline: 14px; font-size: 11px; }
+.check-field { display: inline-flex; min-height: 42px; flex: 0 0 auto; align-items: center; gap: 9px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 3px; color: #586159; background: #fff; font-size: 12px; cursor: pointer; }
+.check-field.is-checked { border-color: #9fc4b5; color: #245b4c; background: #eef5f1; }
+.check-control { display: grid; width: 17px; height: 17px; flex: 0 0 17px; place-items: center; padding: 0; border: 1px solid #aeb8ae; border-radius: 3px; background: #fff; cursor: pointer; }
+.check-control[data-state='checked'] { border-color: var(--teal); color: #fff; background: var(--teal); }
+.check-indicator { display: flex; }
+.check-indicator svg { width: 13px; height: 13px; stroke-width: 2.5; }
 .table-card { overflow: hidden; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; }
@@ -444,7 +486,8 @@ tbody tr:hover { background: #f3f5f1; }
   .latency-bars b { grid-column: 2; }
   .persona-card { grid-template-columns: 1fr; }
   .persona-version { width: 65px; }
-  .session-toolbar select { width: 100%; }
+  .session-toolbar > .select-trigger, .session-toolbar .datetime-trigger, .session-toolbar .check-field { width: 100%; }
+  .session-toolbar .search-box { flex: 0 0 auto; width: 100%; }
   .tabs { overflow-x: auto; }
   .tabs button { white-space: nowrap; }
   .preview-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }

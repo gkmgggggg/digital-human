@@ -3,6 +3,8 @@ import { AlertCircle, AudioLines, CheckCircle2, ChevronLeft, ChevronRight, Image
 
 export { Select } from './Select'
 export type { SelectOption } from './Select'
+export { DateTimePicker } from './DateTimePicker'
+export { Checkbox } from './Checkbox'
 
 export function PageHeader({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
   return (

@@ -76,7 +76,9 @@ pnpm dev:admin
 | `QueryState` | react-query 结果的 加载 / 错误 / 空态 / 数据 分支 |
 | `Pager` | 分页控件，单页数据量以内自动隐藏 |
 | `SearchBox` | 列表搜索输入框 |
-| `Select` | 基于 Radix UI Select 的共用下拉框：键盘导航、焦点恢复、外部点击与 Esc 关闭、Portal 定位、占位及表单字段；当前用于形象页和系统默认资源 |
+| `Select` | 基于 Radix UI Select 的共用下拉框：键盘导航、焦点恢复、外部点击与 Esc 关闭、Portal 定位、占位及表单字段；当前用于形象页、系统默认资源与会话状态筛选 |
+| `DateTimePicker` | 基于 Radix UI Popover 与 DayPicker 的中文日历及分钟级时间输入，支持清除、键盘导航与焦点恢复，受控值为本地 datetime |
+| `Checkbox` | 基于 Radix UI Checkbox 的布尔勾选控件，与选择器共用边框、焦点与青绿选中态 |
 | `MediaPreview` | 按 MIME 类型渲染图片、视频、音频或不可预览提示 |
 
 数字人形象页的后端筛选与创建表单默认使用 SoulX-FlashHead Lite，列表仍可切换 MuseTalk
@@ -87,6 +89,10 @@ pnpm dev:admin
 系统与审计页的默认形象、音色和知识库使用同一选择器，选项按名称和 ID 分行展示，
 仅启用且已就绪的资源可选。当前绑定不在可选列表时仍保留显示；无可选资源时禁用选择器，
 无绑定时显示占位。只有选择后点击“保存默认绑定”才提交新的资源 ID。
+
+会话记录页的状态、开始/结束时间和“只看错误”使用上述共用控件。日期按浏览器本地时区
+选择并转换为 UTC ISO 查询；首次选日期默认 00:00，更换日期保留时分，选择后立即筛选，
+清除后移除对应时间条件。窄屏纵向排列，日历与下拉框均避让视口边缘。
 
 流式接口不能用 `api()`（它固定 `await response.json()`）。走 `src/sse.ts` 的
 `debugStream()`，它与 `api()` 共用同一份 CSRF 令牌与错误约定。

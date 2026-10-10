@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationDetail, RoundLatency } from '@/api'
 import SessionsPage, { SessionContent } from './SessionsPage'
@@ -54,6 +54,61 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe('session filters', () => {
+  function lastParams(mock: ReturnType<typeof mockSessions>) {
+    const calls = mock.mock.calls.filter(([input]) => String(input).startsWith('/api/admin/sessions?'))
+    return new URL(String(calls.at(-1)?.[0]), 'http://localhost').searchParams
+  }
+
+  it('combines state and errors filters, and restores all states without sending a sentinel', async () => {
+    const mock = mockSessions(() => detail)
+    renderPage()
+    await screen.findByRole('button', { name: '查看会话 s_example' })
+    const errors = screen.getByRole('checkbox', { name: '只看错误' })
+    fireEvent.click(screen.getByText('只看错误'))
+    expect(errors).toBeChecked()
+    await waitFor(() => expect(lastParams(mock).get('errorsOnly')).toBe('true'))
+    const state = screen.getByRole('combobox', { name: '会话状态' })
+    fireEvent.keyDown(state, { key: 'Enter' })
+    fireEvent.keyDown(await screen.findByRole('option', { name: '已结束' }), { key: 'Enter' })
+    await waitFor(() => expect(lastParams(mock).get('state')).toBe('ended'))
+    expect(lastParams(mock).get('errorsOnly')).toBe('true')
+    fireEvent.keyDown(state, { key: 'Enter' })
+    fireEvent.keyDown(await screen.findByRole('option', { name: '全部状态' }), { key: 'Enter' })
+    await waitFor(() => expect(lastParams(mock).get('state')).toBe(''))
+    fireEvent.click(errors)
+    await waitFor(() => expect(lastParams(mock).get('errorsOnly')).toBe('false'))
+    expect(errors).not.toBeChecked()
+  })
+
+  it('sends independent local date/time bounds as UTC ISO and removes a cleared bound', async () => {
+    const mock = mockSessions(() => detail)
+    renderPage()
+    await screen.findByRole('button', { name: '查看会话 s_example' })
+    expect(lastParams(mock).has('startedAfter')).toBe(false)
+    expect(lastParams(mock).has('startedBefore')).toBe(false)
+    let selectedDate = ''
+    for (const [label, field, time] of [['开始时间', 'startedAfter', '09:15'], ['结束时间', 'startedBefore', '18:45']]) {
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      const calendar = await screen.findByRole('dialog', { name: label })
+      const day = calendar.querySelector<HTMLButtonElement>('.rdp-day:not(.rdp-outside) .rdp-day_button')!
+      fireEvent.click(day)
+      fireEvent.change(screen.getByLabelText(`${label}的时分`), { target: { value: time } })
+      await waitFor(() => expect(lastParams(mock).get(field)).toBeTruthy())
+      const date = screen.getByRole('button', { name: label }).textContent!.match(/\d{4}\/\d{2}\/\d{2}/)![0].replaceAll('/', '-')
+      selectedDate = date
+      await waitFor(() => expect(lastParams(mock).get(field)).toBe(new Date(`${date}T${time}`).toISOString()))
+      fireEvent.click(screen.getByRole('button', { name: '确定' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+    expect(lastParams(mock).get('startedAfter')).toBe(new Date(`${selectedDate}T09:15`).toISOString())
+    fireEvent.click(screen.getByRole('button', { name: '开始时间' }))
+    fireEvent.click(await screen.findByRole('button', { name: '清除' }))
+    await waitFor(() => expect(lastParams(mock).has('startedAfter')).toBe(false))
+    expect(lastParams(mock).get('startedBefore')).toBe(new Date(`${selectedDate}T18:45`).toISOString())
+  })
 })
 
 describe('session round latency', () => {
