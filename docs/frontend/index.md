@@ -51,6 +51,23 @@ WebRTC 当前使用 SCTP DataChannel 而非 RTP Track，因此应用层音频主
 青绿表示输入/健康、琥珀表示输出/处理中的语义。运行方式见
 [`web/admin/README.md`](../../web/admin/README.md)。
 
+`/admin` 是 FastAPI 的 SPA 托管路径，Vite `base: '/admin/'` 与 BrowserRouter
+`basename="/admin/"` 必须一致，包含末尾斜杠。总览链接、登录后跳转和兜底跳转均使用
+`/admin/`，避免导航生成 `/admin` 后刷新触发 Vite 的 base URL 错误；开发端口沿用此路径，
+以保持开发和生产的路由、资源地址一致。
+侧栏底部只保留位于容器内部的展开/收起按钮，品牌区和底部不收缩，导航列表在短窗口下
+单独滚动；移动端继续使用导航抽屉。
+
+形象页的后端筛选与创建表单默认选择 SoulX-FlashHead Lite，使用 `components/Select.tsx`
+封装的 Radix UI Select 管理键盘、焦点与 Portal 弹层；选项文字和辅助说明分开，表单仍通过
+`name="renderBackend"` 提交。弹层使用独立层级并避让视口边缘，Esc 被弹层处理后不再触发
+外层 Modal 关闭。切换创建后端会重建文件输入并释放本地预览 URL。形象卡片使用 4:3
+预览区，图片通过 `object-fit: contain` 完整展示，不做悬停放大裁切；素材预览保持后台内打开。
+
+系统与审计页的默认形象、音色和知识库也复用该 Select，选项名称和资源 ID 分行展示。
+`ResourceSelect` 过滤未启用或未就绪的资源，并保留不可选的当前绑定显示；没有可选资源时
+禁用选择器，空绑定通过占位提示。选择器保持受控，仅更新草稿，保存仍向 `/defaults` 提交原有 ID 字段。
+
 后台的「服务自测」页（`/admin/debug`）会对四个推理服务各跑一次真实推理，
 是唯一进入媒体路径的管理页：TTS 与渲染自测复用 `@dh/shared/media` 的播放器、
 视频渲染器与同步时钟，ASR 自测复用同一个麦克风采集器。接口与事件见

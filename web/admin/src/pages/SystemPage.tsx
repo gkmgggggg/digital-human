@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Database, FileClock, KeyRound, Save, Settings2, ShieldCheck, Workflow } from 'lucide-react'
 import { api, formatDate, type Page, type ResourceItem } from '@/api'
-import { Button, Card, ErrorState, Loading, PageHeader, Status } from '@/components/ui'
+import { Button, Card, ErrorState, Loading, PageHeader, Select, Status, type SelectOption } from '@/components/ui'
 
 interface SettingsData { runtime: Record<string, string | number | boolean>; retention: { sessionsDays: number; auditDays: number }; authConfigured: boolean }
 interface Job { id: string; resourceId: string; kind: string; status: string; code: string | null; message: string; createdAt: string }
@@ -31,7 +31,31 @@ function SettingsPanel() {
   return <div className="system-grid"><Card><div className="card-head"><div><p className="eyebrow">DEFAULT BINDINGS</p><h2>新会话默认资源</h2></div><Database /></div><p className="card-caption">只允许选择启用且已就绪的资源；修改不会影响进行中的会话。</p><div className="setting-form"><ResourceSelect label="默认形象" value={value.avatarId} items={resources.data.avatars} onChange={(avatarId) => setDraft({ ...value, avatarId })} /><ResourceSelect label="默认音色" value={value.voiceId} items={resources.data.voices} onChange={(voiceId) => setDraft({ ...value, voiceId })} /><ResourceSelect label="默认知识库" value={value.kbId} items={resources.data.knowledge} onChange={(kbId) => setDraft({ ...value, kbId })} /><Button disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}><Save />保存默认绑定</Button>{save.isError ? <div className="login-error">{save.error.message}</div> : null}</div></Card><Card><div className="card-head"><div><p className="eyebrow">READ-ONLY RUNTIME</p><h2>实时链路参数</h2></div><KeyRound /></div><div className="settings-list">{Object.entries(settings.data.runtime).map(([key, runtimeValue]) => <div key={key}><span>{humanSetting(key)}</span><code>{String(runtimeValue)}</code></div>)}</div><div className="retention-card"><ShieldCheck /><div><b>数据最小化策略</b><span>会话文本 {settings.data.retention.sessionsDays} 天 · 审计 {settings.data.retention.auditDays} 天 · 原始媒体不落库</span></div></div></Card></div>
 }
 
-function ResourceSelect({ label, value, items, onChange }: { label: string; value: string; items: ResourceItem[]; onChange: (value: string) => void }) { return <label>{label}<select value={value} onChange={(e) => onChange(e.target.value)}>{items.filter((item) => item.enabled && item.processingStatus === 'ready').map((item) => <option value={item.id} key={item.id}>{item.name} · {item.id}</option>)}</select></label> }
+function ResourceSelect({ label, value, items, onChange }: { label: string; value: string; items: ResourceItem[]; onChange: (value: string) => void }) {
+  const readyItems = items.filter((item) => item.enabled && item.processingStatus === 'ready')
+  const options: SelectOption<string>[] = readyItems.map((item) => ({
+    value: item.id,
+    label: item.name,
+    description: item.id,
+  }))
+  if (value && !readyItems.some((item) => item.id === value)) {
+    const current = items.find((item) => item.id === value)
+    options.unshift({
+      value,
+      label: current?.name ?? value,
+      description: `${value} · 当前绑定，暂不可选择`,
+      disabled: true,
+    })
+  }
+  return <label>{label}<Select
+    label={label}
+    value={value}
+    options={options}
+    onValueChange={onChange}
+    disabled={readyItems.length === 0}
+    placeholder={readyItems.length === 0 ? '暂无可用资源' : '请选择资源'}
+  /></label>
+}
 
 function JobsPanel() {
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Page<Job>>('/jobs?pageSize=100') })

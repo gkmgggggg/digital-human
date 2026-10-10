@@ -11,6 +11,8 @@ DH_APP_ORIGIN=http://127.0.0.1:18080 pnpm dev:admin
 
 开发地址为 <http://localhost:5274/admin/>，`/api` 代理到 app。`5273` 是对话
 客户端的开发端口，不会提供 Admin；不要使用 `http://localhost:5273/admin`。
+总览地址保留末尾斜杠，Router basename 与 Vite base 均为 `/admin/`。
+若旧地址 `/admin` 已显示 Vite 的 public base URL 提示，先访问上面的 `/admin/` 地址。
 
 开发时需同时保持后端和 Admin Vite 服务器运行：
 
@@ -66,7 +68,17 @@ pnpm dev:admin
 | `QueryState` | react-query 结果的 加载 / 错误 / 空态 / 数据 分支 |
 | `Pager` | 分页控件，单页数据量以内自动隐藏 |
 | `SearchBox` | 列表搜索输入框 |
+| `Select` | 基于 Radix UI Select 的共用下拉框：键盘导航、焦点恢复、外部点击与 Esc 关闭、Portal 定位、占位及表单字段；当前用于形象页和系统默认资源 |
 | `MediaPreview` | 按 MIME 类型渲染图片、视频、音频或不可预览提示 |
+
+数字人形象页的后端筛选与创建表单默认使用 SoulX-FlashHead Lite，列表仍可切换 MuseTalk
+或全部后端。筛选变化回到第一页；创建时切换后端会清空已选文件并同步文件格式提示。
+卡片参考图按原比例完整展示，鼠标或键盘可打开完整预览；下拉框内 Esc 优先关闭选项列表，
+再次按 Esc 关闭创建弹窗。此默认值仅影响形象管理界面，不改变会话默认资源绑定。
+
+系统与审计页的默认形象、音色和知识库使用同一选择器，选项按名称和 ID 分行展示，
+仅启用且已就绪的资源可选。当前绑定不在可选列表时仍保留显示；无可选资源时禁用选择器，
+无绑定时显示占位。只有选择后点击“保存默认绑定”才提交新的资源 ID。
 
 流式接口不能用 `api()`（它固定 `await response.json()`）。走 `src/sse.ts` 的
 `debugStream()`，它与 `api()` 共用同一份 CSRF 令牌与错误约定。

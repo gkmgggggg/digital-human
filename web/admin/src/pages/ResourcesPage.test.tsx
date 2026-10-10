@@ -51,6 +51,13 @@ describe('voice resources page', () => {
     processingCode: null,
   }
 
+  it('keeps the voice empty state independent of the avatar backend default', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }))
+    renderPage('voice')
+    expect(await screen.findByText('还没有音色资源')).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: '按渲染后端筛选' })).not.toBeInTheDocument()
+  })
+
   it('uses server pagination for voices', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 13, items: [voice] }))
@@ -125,29 +132,83 @@ describe('avatar resources page', () => {
       '/api/admin/avatars/av_demo',
       expect.objectContaining({ method: 'DELETE' }),
     ))
-    expect(await screen.findByText('还没有形象资源')).toBeVisible()
+    expect(await screen.findByText('没有符合条件的资源')).toBeVisible()
   })
 
   it('filters by render backend and resets to the first page', async () => {
     const flashhead = { ...avatar, id: 'av_flash', name: '参考图形象', renderBackend: 'flashhead' }
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 25, items: [avatar] }))
-      .mockResolvedValueOnce(jsonResponse({ page: 2, pageSize: 12, total: 25, items: [avatar] }))
-      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [flashhead] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 25, items: [flashhead] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 2, pageSize: 12, total: 25, items: [flashhead] }))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 1, items: [avatar] }))
     renderPage()
 
-    await screen.findByText('展厅讲解员')
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/avatars?page=1&pageSize=12')
+    await screen.findByText('参考图形象')
+    expect(screen.getByRole('combobox', { name: '按渲染后端筛选' })).toHaveTextContent('SoulX-FlashHead Lite')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/avatars?page=1&pageSize=12&renderBackend=flashhead')
     const pager = screen.getByRole('navigation', { name: '分页' })
     expect(pager).toHaveTextContent('第 1–12 条 · 共 25 条')
     expect(pager.querySelector('.pager-page')?.textContent).toBe('1/3')
 
     fireEvent.click(screen.getByRole('button', { name: '下一页' }))
-    await waitFor(() => expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/avatars?page=2&pageSize=12'))
+    await waitFor(() => expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/avatars?page=2&pageSize=12&renderBackend=flashhead'))
 
-    fireEvent.change(screen.getByLabelText('按渲染后端筛选'), { target: { value: 'flashhead' } })
-    await waitFor(() => expect(fetchMock.mock.calls[2][0]).toBe('/api/admin/avatars?page=1&pageSize=12&renderBackend=flashhead'))
-    expect(await screen.findByText('参考图形象')).toBeVisible()
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '按渲染后端筛选' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('option', { name: /MuseTalk/ }))
+    await waitFor(() => expect(fetchMock.mock.calls[2][0]).toBe('/api/admin/avatars?page=1&pageSize=12&renderBackend=musetalk'))
+    expect(await screen.findByText('展厅讲解员')).toBeVisible()
+  })
+
+  it('can show all backends without a backend query parameter', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }),
+    )
+    renderPage()
+    await screen.findByText('没有符合条件的资源')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '按渲染后端筛选' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('option', { name: '全部渲染后端' }))
+    await waitFor(() => expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/avatars?page=1&pageSize=12'))
+    expect(await screen.findByText('还没有形象资源')).toBeVisible()
+  })
+
+  it('defaults creation to FlashHead and submits the selected backend', async () => {
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:avatar-preview'), revokeObjectURL: vi.fn() })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }))
+      .mockResolvedValueOnce(jsonResponse(avatar))
+      .mockResolvedValueOnce(jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }))
+    renderPage()
+    await screen.findByText('没有符合条件的资源')
+    fireEvent.click(screen.getByRole('button', { name: '创建形象' }))
+    expect(screen.getByRole('combobox', { name: '渲染后端' })).toHaveTextContent('SoulX-FlashHead Lite')
+    const fileInput = screen.getByLabelText(/选择 PNG/) as HTMLInputElement
+    expect(fileInput).toHaveAttribute('accept', '.png,.jpg,.jpeg')
+    fireEvent.change(screen.getByLabelText('资源名称'), { target: { value: '参考图形象' } })
+    fireEvent.change(fileInput, { target: { files: [new File(['image'], 'avatar.png', { type: 'image/png' })] } })
+    fireEvent.submit(screen.getByRole('dialog', { name: '创建数字人形象' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    expect((fetchMock.mock.calls[1][1]?.body as FormData).get('renderBackend')).toBe('flashhead')
+  })
+
+  it('clears the file and releases its preview when changing the creation backend', async () => {
+    const revoke = vi.fn()
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:avatar-preview'), revokeObjectURL: revoke })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ page: 1, pageSize: 12, total: 0, items: [] }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '创建形象' }))
+    const input = screen.getByLabelText(/选择 PNG/) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['image'], 'avatar.png', { type: 'image/png' })] } })
+    expect(await screen.findByAltText('待上传形象预览')).toHaveAttribute('src', 'blob:avatar-preview')
+
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '渲染后端' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('option', { name: /MuseTalk/ }))
+    const nextInput = screen.getByLabelText(/选择 MP4/) as HTMLInputElement
+    expect(nextInput).not.toBe(input)
+    expect(nextInput.files).toHaveLength(0)
+    expect(nextInput).toBeRequired()
+    expect(screen.queryByAltText('待上传形象预览')).not.toBeInTheDocument()
+    expect(revoke).toHaveBeenCalledWith('blob:avatar-preview')
+    expect(new FormData(screen.getByRole('dialog', { name: '创建数字人形象' }) as HTMLFormElement).get('renderBackend')).toBe('musetalk')
   })
 
   it('edits the avatar name and description', async () => {

@@ -4,6 +4,10 @@
 
 ## 当前材料
 
+- [系统与审计页下拉框统一](admin-system-selects.md)：已完成默认形象、音色和知识库选择器统一，测试与模拟 API 浏览器验收通过，未发布。
+- [管理后台总览刷新修复](admin-overview-refresh.md)：统一 Router 与 Vite 的 `/admin/` 基准路径，保留总览末尾斜杠；按用户要求本轮未验证，未发布。
+- [数字人形象页交互优化](admin-avatar-usability.md)：已完成 FlashHead 默认筛选与创建、共用下拉框和完整图片预览，自动化与模拟素材浏览器验收通过，未发布。
+- [管理后台侧边栏布局修复](admin-sidebar-layout.md)：移除底部部署说明，修复展开/收起按钮裁切，保留同源托管的 `/admin` 路径。
 - [LLM 宿主机端口迁移与显存核验](llm-port-migration.md)：已完成 `18001` 迁移、app 配置同步、共享 GPU 显存预算调整和服务器健康/流式回复验证。
 - [技术方案与路线图](technical-roadmap.md)：早期总体方案、选型、里程碑、风险和待确认项；其中目标架构不代表全部已经实现。
 - [ASR 服务部署计划](asr-deployment.md)：FunASR Runtime、协议网关、目标机部署与实机验收。

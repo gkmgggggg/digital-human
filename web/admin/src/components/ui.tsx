@@ -1,6 +1,9 @@
 import { useEffect, useId, type ButtonHTMLAttributes, type FormEvent, type HTMLAttributes, type ReactNode } from 'react'
 import { AlertCircle, AudioLines, CheckCircle2, ChevronLeft, ChevronRight, Image as ImageIcon, LoaderCircle, Search, X } from 'lucide-react'
 
+export { Select } from './Select'
+export type { SelectOption } from './Select'
+
 export function PageHeader({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
   return (
     <header className="page-header">
@@ -93,7 +96,7 @@ export function QueryState<T extends { items: unknown[] }>({ query, empty, child
 export function useEscapeKey(onEscape: () => void) {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onEscape()
+      if (event.key === 'Escape' && !event.defaultPrevented) onEscape()
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)

@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useDeferredValue, useEffect, useId, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AudioLines,
@@ -25,7 +25,9 @@ import {
   Pager,
   QueryState,
   SearchBox,
+  Select,
   Status,
+  type SelectOption,
 } from '@/components/ui'
 
 type ResourceKind = 'avatar' | 'voice'
@@ -39,12 +41,23 @@ export const BACKEND_LABELS: Record<RenderBackend, string> = {
   flashhead: 'SoulX-FlashHead Lite',
 }
 
+const BACKEND_FILTER_OPTIONS: readonly SelectOption<BackendFilter>[] = [
+  { value: 'flashhead', label: BACKEND_LABELS.flashhead, description: '参考图驱动形象' },
+  { value: 'musetalk', label: BACKEND_LABELS.musetalk, description: '视频模板驱动形象' },
+  { value: 'all', label: '全部渲染后端' },
+]
+
+const BACKEND_UPLOAD_OPTIONS: readonly SelectOption<RenderBackend>[] = [
+  { value: 'flashhead', label: BACKEND_LABELS.flashhead, description: '参考图 · PNG / JPG · 实验' },
+  { value: 'musetalk', label: BACKEND_LABELS.musetalk, description: '视频模板 · MP4 / WEBM / MOV 或图片 · 稳定' },
+]
+
 export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
   const isVoice = kind === 'voice'
   const endpoint = isVoice ? '/voices' : '/avatars'
   const [search, setSearch] = useState('')
   const deferredSearch = useDeferredValue(search)
-  const [backendFilter, setBackendFilter] = useState<BackendFilter>('all')
+  const [backendFilter, setBackendFilter] = useState<BackendFilter>('flashhead')
   const [page, setPage] = useState(1)
   const [showUpload, setShowUpload] = useState(false)
   const [previewItem, setPreviewItem] = useState<ResourceItem | null>(null)
@@ -79,7 +92,7 @@ export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
     },
   })
   const operationError = toggle.error ?? remove.error
-  const isFiltered = Boolean(deferredSearch) || backendFilter !== 'all'
+  const isFiltered = Boolean(deferredSearch) || (!isVoice && backendFilter !== 'all')
 
   return <>
     <PageHeader
@@ -97,15 +110,12 @@ export default function ResourcesPage({ kind }: { kind: ResourceKind }) {
         onChange={(next) => { setSearch(next); setPage(1) }}
       />
       {isVoice ? null : (
-        <select
-          aria-label="按渲染后端筛选"
+        <Select
+          label="按渲染后端筛选"
           value={backendFilter}
-          onChange={(event) => { setBackendFilter(event.target.value as BackendFilter); setPage(1) }}
-        >
-          <option value="all">全部渲染后端</option>
-          <option value="musetalk">{BACKEND_LABELS.musetalk}</option>
-          <option value="flashhead">{BACKEND_LABELS.flashhead}</option>
-        </select>
+          options={BACKEND_FILTER_OPTIONS}
+          onValueChange={(next) => { setBackendFilter(next); setPage(1) }}
+        />
       )}
       <div className="toolbar-note"><ShieldCheck />上传内容仅保存在私有资产目录</div>
     </Card>
@@ -178,9 +188,9 @@ function ResourceCard({
   return <Card className={`resource-card ${item.enabled ? '' : 'is-disabled'}`}>
     <button className={`resource-preview ${isVoice ? 'voice-preview' : ''}`} type="button" onClick={onPreview} disabled={!canPreview} aria-label={`预览${item.name}`}>
       {item.previewUrl && item.previewMimeType?.startsWith('image/')
-        ? <img src={item.previewUrl} alt={`${item.name}素材缩略图`} />
+        ? <img src={item.previewUrl} alt={`${item.name}素材缩略图`} loading="lazy" decoding="async" />
         : isVoice ? <AudioLines aria-hidden /> : item.previewMimeType?.startsWith('video/') ? <Video aria-hidden /> : <Bot aria-hidden />}
-      {canPreview ? <span className="preview-affordance"><Eye aria-hidden />预览</span> : null}
+      {canPreview ? <span className="preview-affordance"><Eye aria-hidden />查看完整预览</span> : null}
       <span className="version">V{item.version}</span>
       <span className={`enabled-badge ${item.enabled ? 'enabled' : 'disabled'}`}>
         {item.enabled ? '已启用' : '已停用'}
@@ -265,7 +275,8 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
   const queryClient = useQueryClient()
   const [file, setFile] = useState<File | null>(null)
   const [localPreviewUrl, setLocalPreviewUrl] = useState('')
-  const [renderBackend, setRenderBackend] = useState<'musetalk' | 'flashhead'>('musetalk')
+  const [renderBackend, setRenderBackend] = useState<RenderBackend>('flashhead')
+  const framingHintId = useId()
   const upload = useMutation({
     mutationFn: (body: FormData) => api<ResourceItem>(endpoint, { method: 'POST', body }),
     onSuccess: () => {
@@ -299,16 +310,23 @@ function UploadDialog({ kind, endpoint, onClose }: { kind: ResourceKind; endpoin
   >
     <label>资源名称<input name="name" required maxLength={160} placeholder={isVoice ? '例如：沉稳男声' : '例如：展厅讲解员'} /></label>
     <label>说明<textarea name="description" maxLength={2000} placeholder="记录素材用途、授权范围或拍摄版本" /></label>
-    {!isVoice ? <label>渲染后端 {renderBackend === 'flashhead' ? <small>画面取景等于参考图构图；需近似 1:1、人物居中、取到胸口或腰部以上才会出现身体</small> : null}<select name="renderBackend" value={renderBackend} onChange={(event) => { setRenderBackend(event.target.value as 'musetalk' | 'flashhead'); setFile(null) }}>
-      <option value="musetalk">MuseTalk（视频模板，稳定）</option>
-      <option value="flashhead">SoulX-FlashHead Lite（参考图，实验）</option>
-    </select></label> : null}
+    {!isVoice ? <label>渲染后端
+      <Select
+        name="renderBackend"
+        label="渲染后端"
+        value={renderBackend}
+        options={BACKEND_UPLOAD_OPTIONS}
+        describedBy={renderBackend === 'flashhead' ? framingHintId : undefined}
+        onValueChange={(next) => { setRenderBackend(next); setFile(null) }}
+      />
+      {renderBackend === 'flashhead' ? <small id={framingHintId}>画面取景等于参考图构图；需近似 1:1、人物居中、取到胸口或腰部以上才会出现身体</small> : null}
+    </label> : null}
     {isVoice ? <label>参考文本 <small>选填；填写时须与音频逐字一致</small><textarea name="referenceText" maxLength={2000} placeholder="留空将使用跨语种克隆模式" /></label> : null}
     <label className={`file-field ${file ? 'has-file' : ''}`}>
       {file ? <CheckCircle2 aria-hidden /> : <UploadCloud aria-hidden />}
-      <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
+      <span>{file ? file.name : `选择${isVoice ? ' WAV / FLAC / MP3 / M4A' : renderBackend === 'flashhead' ? ' PNG / JPG' : ' MP4 / WEBM / MOV / PNG / JPG'} 文件`}</span>
       {file ? <small>{formatBytes(file.size)} · 点击可重新选择</small> : <small>文件将安全上传至私有资产目录</small>}
-      <input name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : renderBackend === 'flashhead' ? '.png,.jpg,.jpeg' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
+      <input key={isVoice ? 'voice' : renderBackend} name="file" type="file" required onChange={onFileChange} accept={isVoice ? '.wav,.flac,.mp3,.m4a' : renderBackend === 'flashhead' ? '.png,.jpg,.jpeg' : '.mp4,.webm,.mov,.png,.jpg,.jpeg'} />
     </label>
     {!isVoice && file && localPreviewUrl ? (
       <div className="upload-preview">

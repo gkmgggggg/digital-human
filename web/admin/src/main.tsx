@@ -12,7 +12,8 @@ const queryClient = new QueryClient({
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter basename="/admin">
+      {/* 根路由保留尾部斜杠，与 Vite 的 /admin/ base 一致，避免总览刷新报错。 */}
+      <BrowserRouter basename="/admin/">
         <App />
       </BrowserRouter>
     </QueryClientProvider>

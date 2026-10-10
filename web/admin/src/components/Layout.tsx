@@ -32,7 +32,7 @@ export function Layout({ username }: { username: string }) {
           <div className="brand-copy"><strong>DH Console</strong><span>PRIVATE CONTROL PLANE</span></div>
           <button className="mobile-close" onClick={() => setMobileOpen(false)} aria-label="关闭导航"><X /></button>
         </div>
-        <nav aria-label="主导航">
+        <nav id="admin-navigation" aria-label="主导航">
           {nav.map(({ to, label, note, icon: Icon }) => (
             <NavLink key={to} to={to} end={to === '/'} onClick={() => setMobileOpen(false)} title={collapsed ? label : undefined}>
               <Icon aria-hidden />
@@ -41,8 +41,7 @@ export function Layout({ username }: { username: string }) {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <div className="environment"><i /><span><b>PRIVATE NODE</b><small>本地私有化部署</small></span></div>
-          <button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? '展开导航' : '收起导航'}>{collapsed ? <ChevronRight /> : <ChevronLeft />}</button>
+          <button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? '展开导航' : '收起导航'} aria-expanded={!collapsed} aria-controls="admin-navigation">{collapsed ? <ChevronRight /> : <ChevronLeft />}</button>
         </div>
       </aside>
       <div className="main-column">
