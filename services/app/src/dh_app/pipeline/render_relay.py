@@ -1,4 +1,5 @@
 """Continuous render-session lifecycle and browser media forwarding."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +12,7 @@ from ..media.framing import FrameType
 from ..models.messages import ErrorCode, ErrorMessage, MediaStart, SpeakStart
 from ..session import Session
 from .runtime import RenderRuntime
+from .telemetry import EventMark, record_event
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +42,7 @@ class RenderRelay:
     async def pause_forwarding(self, session: Session, runtime: RenderRuntime) -> None:
         async with runtime.forward_lock:
             runtime.epoch += 1
+            runtime.clear_speech_timing()
             if session.media:
                 session.media.clear()
 
@@ -83,15 +86,14 @@ class RenderRelay:
         if session.media is None or not session.media.is_open:
             raise ServiceError("render", "media channel is not connected", retryable=False)
         async with runtime.forward_lock:
+            runtime.clear_speech_timing()
+            runtime.speech_utterance_id = utterance_id
+            runtime.speech_generation = generation
             session.media.set_generation(generation)
-            await session.send(
-                SpeakStart(utteranceId=utterance_id, mediaGeneration=generation)
-            )
+            await session.send(SpeakStart(utteranceId=utterance_id, mediaGeneration=generation))
             await stream.start_speech(utterance_id)
 
-    def prepare_speech_end(
-        self, runtime: RenderRuntime, utterance_id: str
-    ) -> asyncio.Future[int]:
+    def prepare_speech_end(self, runtime: RenderRuntime, utterance_id: str) -> asyncio.Future[int]:
         self._ready_stream(runtime)
         future = asyncio.get_running_loop().create_future()
         runtime.ends[utterance_id] = future
@@ -118,6 +120,7 @@ class RenderRelay:
 
     async def close(self, runtime: RenderRuntime) -> None:
         runtime.closing = True
+        runtime.clear_speech_timing()
         if runtime.stream is not None:
             await runtime.stream.close()
             runtime.stream = None
@@ -138,14 +141,26 @@ class RenderRelay:
                     future = runtime.ends.pop(event.utterance_id, None)
                     if future is not None and not future.done():
                         future.set_result(event.final_pts_us)
+                    if runtime.speech_utterance_id == event.utterance_id:
+                        runtime.clear_speech_timing()
                     continue
                 assert isinstance(event, RenderFrame)
+                needs_mark = runtime.speech_utterance_id is not None and (
+                    (event.type is FrameType.AUDIO and not runtime.first_audio_recorded)
+                    or (
+                        event.type in {FrameType.VIDEO_KEY, FrameType.VIDEO_DELTA}
+                        and not runtime.first_video_recorded
+                        and event.pts_us == runtime.speech_audio_pts
+                    )
+                )
+                mark = EventMark.capture(session) if needs_mark else None
                 event_epoch = runtime.epoch
                 if session.media is None or not session.media.is_open:
                     continue
                 async with runtime.forward_lock:
                     if event_epoch != runtime.epoch or event_epoch % 2:
                         continue
+                    self._record_media(session, runtime, event, mark)
                     if event.type is FrameType.AUDIO:
                         await session.media.send_audio(event.payload, event.pts_us)
                     elif event.type is FrameType.VIDEO_CONFIG:
@@ -168,6 +183,7 @@ class RenderRelay:
         if runtime.closing or runtime.error is not None:
             return
         runtime.error = exc
+        runtime.clear_speech_timing()
         for future in runtime.ends.values():
             if not future.done():
                 future.set_exception(exc)
@@ -179,6 +195,33 @@ class RenderRelay:
             )
         except Exception:  # 控制通道可能已经断开
             log.debug("会话 %s 渲染故障通知发送失败", session.id, exc_info=True)
+
+    @staticmethod
+    def _record_media(
+        session: Session, runtime: RenderRuntime, frame: RenderFrame, mark: EventMark | None
+    ) -> None:
+        current = session.interrupt.current
+        if (
+            current is None
+            or current.interrupted
+            or current.id != runtime.speech_utterance_id
+            or current.generation != runtime.speech_generation
+        ):
+            return
+        if frame.type is FrameType.AUDIO and frame.payload:
+            if not runtime.first_video_recorded:
+                runtime.speech_audio_pts = frame.pts_us
+            if not runtime.first_audio_recorded:
+                runtime.first_audio_recorded = True
+                record_event(session, current.id, "render_first_audio", mark=mark)
+        elif (
+            frame.type in {FrameType.VIDEO_KEY, FrameType.VIDEO_DELTA}
+            and frame.payload
+            and frame.pts_us == runtime.speech_audio_pts
+            and not runtime.first_video_recorded
+        ):
+            runtime.first_video_recorded = True
+            record_event(session, current.id, "render_first_video", mark=mark)
 
     @staticmethod
     def _ready_stream(runtime: RenderRuntime) -> RenderSessionStream:

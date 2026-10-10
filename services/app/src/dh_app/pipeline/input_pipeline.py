@@ -1,4 +1,5 @@
 """Streaming microphone ingestion and ASR event handling."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +12,7 @@ from ..models.messages import AsrFinal, AsrPartial, ErrorCode, ErrorMessage
 from ..session import Session
 from .fsm import State
 from .runtime import SessionRuntime
+from .telemetry import EventMark, InputTiming
 
 log = logging.getLogger(__name__)
 
@@ -25,9 +27,12 @@ class InputPipeline:
         session: Session,
         runtime: SessionRuntime,
         *,
-        on_final: Callable[[Session, str], Awaitable[None]],
+        on_final: Callable[[Session, str, InputTiming], Awaitable[None]],
         on_barge_in: Callable[[Session], Awaitable[None]],
     ) -> None:
+        vad_active = False
+        vad_end: EventMark | None = None
+        ambiguous = False
         try:
             async for event in self.asr.stream(
                 self._audio_source(runtime),
@@ -35,14 +40,28 @@ class InputPipeline:
                 sample_rate=self.sample_rate,
             ):
                 if event.type == "vad.start":
+                    ambiguous = ambiguous or vad_active or vad_end is not None
+                    vad_active = True
                     if session.fsm.state in {State.THINKING, State.SPEAKING}:
                         await on_barge_in(session)
+                elif event.type == "vad.end":
+                    if vad_active and not ambiguous:
+                        vad_end = EventMark.capture(session)
+                    else:
+                        ambiguous = True
+                    vad_active = False
                 elif event.type == "partial":
                     await session.send(AsrPartial(text=event.text))
-                elif event.type == "final" and event.text.strip():
+                elif event.type == "final":
+                    timing = InputTiming(
+                        EventMark.capture(session),
+                        vad_end if not ambiguous and not vad_active else None,
+                    )
+                    vad_active, vad_end, ambiguous = False, None, False
                     text = event.text.strip()
-                    await session.send(AsrFinal(text=text))
-                    await on_final(session, text)
+                    if text:
+                        await session.send(AsrFinal(text=text))
+                        await on_final(session, text, timing)
         except asyncio.CancelledError:
             raise
         except ServiceError as exc:

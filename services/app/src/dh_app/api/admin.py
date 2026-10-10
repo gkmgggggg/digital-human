@@ -38,6 +38,7 @@ from ..admin.builtin_assets import (
     fetch_builtin_preview,
 )
 from ..admin.database import get_db
+from ..admin.latency import build_rounds, difference, first_events
 from ..admin.models import (
     AuditLog,
     ConversationEvent,
@@ -349,22 +350,25 @@ async def _latency_summary(db: AsyncSession, since) -> list[dict]:
         await db.scalars(
             select(ConversationEvent)
             .where(ConversationEvent.occurred_at >= since)
-            .order_by(ConversationEvent.occurred_at)
+            .order_by(ConversationEvent.occurred_at, ConversationEvent.id)
         )
     ).all()
-    starts: dict[tuple[str, str | None], object] = {}
+    grouped: dict[tuple[str, str], list[ConversationEvent]] = {}
+    for event in events:
+        if event.utterance_id:
+            grouped.setdefault((event.session_id, event.utterance_id), []).append(event)
     buckets: dict[str, list[float]] = {
         "llm_first_delta": [],
         "tts_first_pcm": [],
         "speaking_started": [],
         "playback_finished": [],
     }
-    for event in events:
-        key = (event.session_id, event.utterance_id)
-        if event.event == "input_final":
-            starts[key] = event.occurred_at
-        elif key in starts and event.event in buckets:
-            buckets[event.event].append((event.occurred_at - starts[key]).total_seconds() * 1000)
+    for group in grouped.values():
+        points = first_events(group)
+        for name, values in buckets.items():
+            value = difference(points.get("input_final"), points.get(name))
+            if value is not None:
+                values.append(value)
     result = []
     for name, values in buckets.items():
         values.sort()
@@ -860,18 +864,19 @@ async def session_detail(
         await db.scalars(
             select(ConversationTurn)
             .where(ConversationTurn.session_id == session_id)
-            .order_by(ConversationTurn.created_at)
+            .order_by(ConversationTurn.created_at, ConversationTurn.id)
         )
     ).all()
     events = (
         await db.scalars(
             select(ConversationEvent)
             .where(ConversationEvent.session_id == session_id)
-            .order_by(ConversationEvent.occurred_at)
+            .order_by(ConversationEvent.occurred_at, ConversationEvent.id)
         )
     ).all()
     return {
         **_conversation(row),
+        "rounds": build_rounds(row, list(turns), list(events)),
         "turns": [
             {
                 "id": item.id,

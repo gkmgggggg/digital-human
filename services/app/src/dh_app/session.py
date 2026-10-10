@@ -18,6 +18,7 @@ from .admin.service import recorder
 from .media.transport import Transport
 from .pipeline.fsm import SessionFSM, State
 from .pipeline.interrupt import InterruptController
+from .pipeline.telemetry import record_event
 
 log = logging.getLogger(__name__)
 
@@ -66,11 +67,10 @@ class Session:
         try:
             await self.control.send_text(msg.model_dump_json(exclude_none=True))
             if getattr(msg, "type", None) == "error":
-                recorder.emit(
-                    "event",
-                    session_id=self.id,
-                    utterance_id=self.interrupt.current.id if self.interrupt.current else None,
-                    event="error",
+                record_event(
+                    self,
+                    self.interrupt.current.id if self.interrupt.current else None,
+                    "error",
                     value=f"{getattr(msg, 'code', '')}: {getattr(msg, 'msg', '')}",
                 )
         except Exception as exc:  # noqa: BLE001 - a dead control socket must not break cleanup

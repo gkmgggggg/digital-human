@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from ..admin.service import recorder
 from ..clients import ASRClient, AudioChunk, LLMClient, RenderClient, RenderClientRouter, TTSClient
 from ..config import Settings, settings
 from ..models.messages import SpeakStop
@@ -16,6 +15,7 @@ from .render_relay import RenderRelay
 from .reply_pipeline import ReplyPipeline
 from .runtime import SessionRuntime
 from .state import set_session_state
+from .telemetry import EventMark, InputTiming, record_event
 
 
 class PipelineOrchestrator:
@@ -60,9 +60,7 @@ class PipelineOrchestrator:
             RenderClientRouter(
                 {
                     "musetalk": RenderClient(config.render_endpoint, timeout_s=timeout),
-                    "flashhead": RenderClient(
-                        config.flashhead_render_endpoint, timeout_s=timeout
-                    ),
+                    "flashhead": RenderClient(config.flashhead_render_endpoint, timeout_s=timeout),
                 }
             ),
             config=config,
@@ -96,7 +94,10 @@ class PipelineOrchestrator:
         runtime = self._get_runtime(session)
         await runtime.audio_queue.put(AudioChunk(pcm=pcm, pts_us=pts_us))
 
-    async def submit_text(self, session: Session, text: str) -> None:
+    async def submit_text(
+        self, session: Session, text: str, input_timing: InputTiming | None = None
+    ) -> None:
+        received = EventMark.capture(session)
         text = text.strip()
         if not text:
             return
@@ -106,12 +107,17 @@ class PipelineOrchestrator:
 
         utterance_id = f"u_{uuid.uuid4().hex[:12]}"
         session.append_history("user", text, utterance_id=utterance_id)
-        recorder.emit(
-            "event",
-            session_id=session.id,
-            utterance_id=utterance_id,
-            event="input_final",
-            value=None,
+        if input_timing is not None:
+            if input_timing.vad_end is not None:
+                record_event(session, utterance_id, "vad_end", mark=input_timing.vad_end)
+            record_event(session, utterance_id, "asr_final", mark=input_timing.final)
+        else:
+            record_event(session, utterance_id, "input_received", mark=received)
+        record_event(
+            session,
+            utterance_id,
+            "input_final",
+            value="voice" if input_timing is not None else "text",
         )
         await set_session_state(session, State.THINKING, reason="input.final")
         runtime.reply_task = session.spawn(
@@ -125,18 +131,14 @@ class PipelineOrchestrator:
         )
 
     async def welcome(self, session: Session, text: str) -> None:
+        started = EventMark.capture(session)
         text = text.strip()
         if not text:
             return
         runtime = self._get_runtime(session)
         utterance_id = f"u_{uuid.uuid4().hex[:12]}"
-        recorder.emit(
-            "event",
-            session_id=session.id,
-            utterance_id=utterance_id,
-            event="input_final",
-            value="welcome",
-        )
+        record_event(session, utterance_id, "welcome_started", mark=started)
+        record_event(session, utterance_id, "input_final", value="welcome")
         await set_session_state(session, State.THINKING, reason="welcome")
         runtime.reply_task = session.spawn(
             self.reply_pipeline.run_precomposed(
@@ -163,6 +165,7 @@ class PipelineOrchestrator:
             )
 
         runtime.clear_playback_wait()
+        runtime.telemetry_events.clear()
         current_task = asyncio.current_task()
         if (
             runtime.reply_task
@@ -179,13 +182,7 @@ class PipelineOrchestrator:
                 interrupted=True,
             )
             runtime.history_committed_generation = victim.generation
-            recorder.emit(
-                "event",
-                session_id=session.id,
-                utterance_id=victim.id,
-                event="interrupted",
-                value=reason,
-            )
+            record_event(session, victim.id, "interrupted", value=reason)
         if victim and was_speaking:
             await session.send(SpeakStop(utteranceId=victim.id, reason="interrupted"))
 
@@ -221,13 +218,9 @@ class PipelineOrchestrator:
         if runtime.history_committed_generation != generation:
             session.append_history("assistant", current.full_text, utterance_id=current.id)
             runtime.history_committed_generation = generation
-        recorder.emit(
-            "event",
-            session_id=session.id,
-            utterance_id=utterance_id,
-            event="playback_finished",
-            value=None,
-        )
+        record_event(session, utterance_id, "playback_finished")
+        runtime.telemetry_events.clear()
+        runtime.render.clear_speech_timing()
         runtime.clear_playback_wait()
         session.interrupt.complete(generation)
         if session.fsm.state is State.SPEAKING:
@@ -269,7 +262,5 @@ class PipelineOrchestrator:
             self.tts.abort(session_id, utterance_id),
         ]
         if abort_render:
-            requests.append(
-                self.render.for_backend(render_backend).abort(session_id, utterance_id)
-            )
+            requests.append(self.render.for_backend(render_backend).abort(session_id, utterance_id))
         await asyncio.gather(*requests, return_exceptions=True)

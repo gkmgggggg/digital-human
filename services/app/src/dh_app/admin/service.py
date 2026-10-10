@@ -123,6 +123,8 @@ class AdminRecorder:
         self._queue = asyncio.Queue(maxsize=2048)
 
     def emit(self, operation: str, **payload) -> None:
+        if operation == "event":
+            payload.setdefault("occurred_at", utcnow())
         try:
             self._queue.put_nowait((operation, payload))
         except asyncio.QueueFull:

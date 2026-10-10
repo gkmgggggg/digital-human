@@ -7,7 +7,6 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 
-from ..admin.service import recorder
 from ..clients import LLMClient, TTSClient
 from ..clients.common import ServiceError
 from ..config import Settings
@@ -18,6 +17,7 @@ from .render_relay import RenderRelay
 from .runtime import SessionRuntime
 from .segmenter import Segmenter
 from .state import set_session_state
+from .telemetry import record_event
 
 log = logging.getLogger(__name__)
 _SEGMENT_END = object()
@@ -48,6 +48,7 @@ class ReplyPipeline:
         utterance_id = utterance_id or f"u_{uuid.uuid4().hex[:12]}"
         utterance = session.interrupt.begin(utterance_id)
         generation = utterance.generation
+        runtime.telemetry_events.clear()
         segments: asyncio.Queue[str | object] = asyncio.Queue(maxsize=8)
         consumer = asyncio.create_task(
             self._consume_segments(session, runtime, segments, utterance_id, generation),
@@ -55,6 +56,8 @@ class ReplyPipeline:
         )
 
         async def enqueue_segment(segment: str | object) -> None:
+            if isinstance(segment, str):
+                self._record_once(session, runtime, utterance_id, "first_segment_ready")
             if consumer.done():
                 await consumer
             put_task = asyncio.create_task(segments.put(segment))
@@ -82,6 +85,7 @@ class ReplyPipeline:
             hard_limit = self.config.reply_hard_limit
             remaining = hard_limit
             first_delta = True
+            self._record_once(session, runtime, utterance_id, "llm_request_started")
             async for delta in self.llm.stream(
                 messages,
                 session_id=session.id,
@@ -97,13 +101,7 @@ class ReplyPipeline:
                 remaining -= len(piece)
                 utterance.full_text += piece
                 if first_delta:
-                    recorder.emit(
-                        "event",
-                        session_id=session.id,
-                        utterance_id=utterance_id,
-                        event="llm_first_delta",
-                        value=None,
-                    )
+                    self._record_once(session, runtime, utterance_id, "llm_first_delta")
                     first_delta = False
                 await session.send(LlmDelta(text=piece))
                 for segment in segmenter.feed(piece):
@@ -130,6 +128,8 @@ class ReplyPipeline:
                 )
             elif session.fsm.state is State.THINKING:
                 await set_session_state(session, State.LISTENING, reason="empty.reply")
+                record_event(session, utterance_id, "reply_empty")
+                runtime.telemetry_events.clear()
                 session.interrupt.complete(generation)
         except asyncio.CancelledError:
             consumer.cancel()
@@ -157,6 +157,9 @@ class ReplyPipeline:
                 await set_session_state(session, State.LISTENING, reason="pipeline.error")
                 session.interrupt.complete(generation)
 
+        finally:
+            runtime.clear_reply_timing(utterance_id)
+
     async def run_precomposed(
         self,
         session: Session,
@@ -169,6 +172,7 @@ class ReplyPipeline:
         utterance = session.interrupt.begin(utterance_id)
         utterance.full_text = text
         generation = utterance.generation
+        runtime.telemetry_events.clear()
         segments: asyncio.Queue[str | object] = asyncio.Queue(maxsize=8)
         consumer = asyncio.create_task(
             self._consume_segments(session, runtime, segments, utterance_id, generation),
@@ -182,6 +186,7 @@ class ReplyPipeline:
                 force_max_chars=self.config.seg_force_max_chars,
             )
             for segment in [*segmenter.feed(text), *segmenter.flush()]:
+                self._record_once(session, runtime, utterance_id, "first_segment_ready")
                 await segments.put(segment)
             await segments.put(_SEGMENT_END)
             final_pts_us = await consumer
@@ -203,6 +208,9 @@ class ReplyPipeline:
             log.exception("会话 %s 欢迎语流水线异常", session.id)
             await session.send(ErrorMessage(code=ErrorCode.RENDER_BUSY, msg="欢迎语播放失败"))
             await on_interrupt(session, "welcome.error")
+
+        finally:
+            runtime.clear_reply_timing(utterance_id)
 
     async def _consume_segments(
         self,
@@ -264,6 +272,7 @@ class ReplyPipeline:
         pending = bytearray()
         first_pcm = True
         frame_bytes = self.config.tts_sample_rate * self.config.audio_frame_ms // 1000 * 2
+        self._record_once(session, runtime, utterance_id, "tts_request_started")
         async for chunk in self.tts.stream(
             text,
             voice_id=session.voice_id,
@@ -273,6 +282,8 @@ class ReplyPipeline:
         ):
             if session.interrupt.is_stale(generation) or session.interrupt.interrupted:
                 return
+            if not chunk:
+                continue
             if first_pcm:
                 self._record_once(session, runtime, utterance_id, "tts_first_pcm")
                 first_pcm = False
@@ -293,14 +304,11 @@ class ReplyPipeline:
         utterance_id: str,
         event: str,
     ) -> None:
+        current = session.interrupt.current
+        if current is None or current.id != utterance_id or current.interrupted:
+            return
         key = (utterance_id, event)
         if key in runtime.telemetry_events:
             return
         runtime.telemetry_events.add(key)
-        recorder.emit(
-            "event",
-            session_id=session.id,
-            utterance_id=utterance_id,
-            event=event,
-            value=None,
-        )
+        record_event(session, utterance_id, event)

@@ -4,6 +4,8 @@
 
 ## 当前材料
 
+- [会话逐轮首输出延迟](session-round-latency.md)：补齐服务端打点、单调计时与逐轮展示，旧记录不回填；验证结果见计划，未发布。
+
 - [系统与审计页下拉框统一](admin-system-selects.md)：已完成默认形象、音色和知识库选择器统一，测试与模拟 API 浏览器验收通过，未发布。
 - [管理后台总览刷新修复](admin-overview-refresh.md)：统一 Router 与 Vite 的 `/admin/` 基准路径，保留总览末尾斜杠；按用户要求本轮未验证，未发布。
 - [数字人形象页交互优化](admin-avatar-usability.md)：已完成 FlashHead 默认筛选与创建、共用下拉框和完整图片预览，自动化与模拟素材浏览器验收通过，未发布。

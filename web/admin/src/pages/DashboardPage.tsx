@@ -32,7 +32,7 @@ export default function DashboardPage() {
       </Card>
       <Card className="latency-card">
         <div className="card-head"><div><p className="eyebrow">SERVER TIMELINE</p><h2>服务端阶段耗时</h2></div><Clock3 /></div>
-        <p className="card-caption">基于 app 单调时钟，不等同于浏览器端到端延迟。</p>
+        <p className="card-caption">基于 app 单调时钟，自输入确认起算；仅统计有效打点，不等同于浏览器端到端延迟。</p>
         {data.latency.length ? <div className="latency-bars">{data.latency.map((item) => <div key={item.stage}><span>{stageName(item.stage)}</span><div><i style={{ width: `${Math.min(100, item.p95Ms / 20)}%` }}/></div><b>{item.p50Ms}<small> / {item.p95Ms} ms</small></b></div>)}</div> : <div className="compact-empty">等待首批完整会话样本</div>}
       </Card>
     </div>
@@ -40,4 +40,4 @@ export default function DashboardPage() {
 }
 
 function Metric({ icon, label, value, note, tone = 'neutral' }: { icon: React.ReactNode; label: string; value: number; note: string; tone?: string }) { return <Card className={`metric metric-${tone}`}><div className="metric-icon">{icon}</div><span>{label}</span><strong>{String(value).padStart(2, '0')}</strong><small>{note}</small></Card> }
-function stageName(value: string) { return ({ llm_first_delta: 'LLM 首 token', tts_first_pcm: 'TTS 首音频', speaking_started: '开始发声', playback_finished: '播放确认' } as Record<string, string>)[value] ?? value }
+function stageName(value: string) { return ({ llm_first_delta: 'LLM 首字', tts_first_pcm: 'TTS 首音频', speaking_started: '合成启动', playback_finished: '播放确认' } as Record<string, string>)[value] ?? value }

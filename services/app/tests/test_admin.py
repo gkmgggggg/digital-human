@@ -611,3 +611,57 @@ def test_builtin_knowledge_base_has_no_preview(monkeypatch, tmp_path):
         assert knowledge["previewUrl"] is None
         assert knowledge["previewMimeType"] is None
         assert client.get("/api/admin/assets/kb_default/content").status_code == 404
+
+
+def test_session_detail_rounds_preserve_text_and_events(monkeypatch, tmp_path):
+    from dh_app.admin.database import session_factory
+    from dh_app.admin.models import ConversationEvent, ConversationRecord, ConversationTurn, utcnow
+
+    sid = f"s_detail_{uuid.uuid4().hex[:8]}"
+
+    async def seed():
+        async with session_factory() as db:
+            db.add(ConversationRecord(id=sid, state="ended"))
+            await db.flush()
+            for role, text in [("user", "测试提问"), ("assistant", "测试回答")]:
+                db.add(
+                    ConversationTurn(session_id=sid, utterance_id="u_detail", role=role, text=text)
+                )
+            for name, elapsed, value in [
+                ("input_received", 100, None),
+                ("input_final", 105, "text"),
+                ("llm_request_started", 110, None),
+                ("llm_first_delta", 150, None),
+            ]:
+                db.add(
+                    ConversationEvent(
+                        session_id=sid,
+                        utterance_id="u_detail",
+                        event=name,
+                        value=value,
+                        elapsed_ms=elapsed,
+                        occurred_at=utcnow(),
+                    )
+                )
+            await db.commit()
+
+    with _configured_client(monkeypatch, tmp_path) as client:
+        assert client.get(f"/api/admin/sessions/{sid}").status_code == 401
+        _login(client)
+        client.portal.call(seed)
+        response = client.get(f"/api/admin/sessions/{sid}")
+        assert response.status_code == 200
+        detail = response.json()
+        assert len(detail["turns"]) == 2
+        assert len(detail["events"]) == 4
+        round_ = detail["rounds"][0]
+        assert round_["turnIds"] == [turn["id"] for turn in detail["turns"]]
+        assert round_["inputType"] == "text"
+        assert round_["status"] == "completed"
+        metric = next(item for item in round_["metrics"] if item["stage"] == "llm_first_delta")
+        assert metric == {
+            "stage": "llm_first_delta",
+            "durationMs": 40,
+            "cumulativeMs": 50,
+            "state": "measured",
+        }

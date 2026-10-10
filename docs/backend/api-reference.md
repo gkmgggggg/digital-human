@@ -123,6 +123,28 @@ render-svc 或 tts-svc 的预览接口取回。资源对象用 `previewUrl` 给�
 非 `ready` 资源不能设为新会话默认值。
 会话文本只从升级后开始记录，默认保留 30 天；原始音视频永不落库。
 
+`GET /api/admin/sessions/{id}` 保留 `turns`、`events`，增加 `rounds`（按轮次顺序）：
+
+| 字段 | 内容 |
+|---|---|
+| `utteranceId` / `turnIds` | 发言标识 / 关联原有文本记录的 ID 数组；未关联文本仍保留在 `turns` |
+| `inputType` | `voice`、`text`、`welcome`、`unknown`（旧记录或缺失来源） |
+| `status` | `in_progress`、`completed`、`interrupted`、`error`、`ended`（结束且无完整终态） |
+| `baseline` | `{event, occurredAt}` 或 null；语音为 `vad_end`，文本为 `input_received`，欢迎语为 `welcome_started` |
+| `metrics` | `{stage, durationMs, cumulativeMs, state}[]`；数值为毫秒整数，缺失为 null，0 是有效值 |
+
+指标 `stage` 依次为 `asr_final`、`llm_first_delta`、`first_segment_ready`、
+`tts_request_started`、`tts_first_pcm`、`render_first_audio`、`render_first_video`。
+分段起点依次为 VAD 结束、LLM 请求、LLM 首字、首句就绪、首次 TTS 请求、TTS 首块、
+TTS 首块；累计均从本轮 baseline 到该项终点，不能相加。渲染指标包含 PCM 缓冲与传输。
+语音 VAD 归属不明时累计全部留空，下游仍可有独立分段值。
+
+`state` 为 `measured`（分段已采集，累计仍可能缺失）、`pending`（该轮运行中且终点未到）、
+`not_applicable`（文本/欢迎语跳过 ASR，欢迎语跳过 LLM/首句等待）、`not_collected`
+（旧记录、缺失打点或无效时间差）。终态不保留 pending，完整历史文本仍可展示。
+时间差仅使用事件发生时捕获的会话相对单调时间，不从历史 UTC 时间差估算。
+旧事件名 `speaking_started` 保留，含义为“合成启动”，不是实际发声。
+
 人设版本列表支持 `page`/`pageSize` 服务端分页，响应额外提供当前 `published` 版本，确保翻页时
 仍能展示线上生效内容。未发布草稿可通过 `PATCH /personas/{id}` 编辑名称、系统提示词和欢迎语，
 也可通过 `DELETE /personas/{id}` 永久删除。为保持版本快照语义，已发布版本不可编辑或删除；

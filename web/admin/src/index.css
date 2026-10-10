@@ -533,3 +533,35 @@ tbody tr:hover { background: #f3f5f1; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* 每轮问答旁的首输出计时；与原始事件时间线使用同一纸面语义。 */
+.session-open { padding: 6px 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.session-open:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; }
+.conversation-rounds { display: grid; gap: 18px; }
+.conversation-round { padding: 15px; border: 1px solid var(--line); background: var(--paper); }
+.round-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 15px; }
+.round-heading h4 { margin: 0; font: 600 13px var(--display); }
+.round-heading h4 small { margin-left: 8px; color: var(--muted); font: 400 10px var(--mono); }
+.round-state { color: var(--muted); font-size: 10px; }
+.round-state.in_progress, .round-state.interrupted { color: var(--amber); }
+.round-state.error { color: var(--red); }
+.latency-caption, .round-baseline { color: var(--muted); font-size: 10px; line-height: 1.7; }
+.latency-caption { margin: 0 0 15px; }
+.round-baseline { margin: 15px 0 8px; }
+.round-latency { table-layout: fixed; white-space: normal; }
+.round-latency th:first-child { width: 44%; }
+.round-latency th, .round-latency td { height: auto; padding: 9px 6px; }
+.round-latency thead th { font-size: 9px; letter-spacing: 0; }
+.round-latency th:not(:first-child), .round-latency td { text-align: right; }
+.round-latency tbody th { border-top: 1px solid var(--line); background: transparent; font: 400 10px var(--display); text-transform: none; letter-spacing: 0; }
+.round-latency tbody tr:hover { background: transparent; }
+.round-latency .input-stage th { color: var(--teal); }
+.round-latency .output-stage th { color: var(--amber); }
+.latency-value { font: 600 11px var(--mono); }
+.latency-value small { color: var(--muted); font-size: 9px; font-weight: 400; }
+.latency-unavailable { color: var(--muted); font-size: 9px; }
+@media (max-width: 480px) {
+  .conversation-round { padding: 10px; }
+  .drawer-head h2 { overflow-wrap: anywhere; font-size: 15px; }
+  .round-latency th, .round-latency td { padding: 9px 3px; }
+}

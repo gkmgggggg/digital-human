@@ -48,6 +48,43 @@ export interface Conversation {
   errorCount: number
 }
 
+export interface ConversationTurnRecord {
+  id: number
+  utteranceId: string | null
+  role: string
+  text: string
+  interrupted: boolean
+  createdAt: string
+}
+
+export interface ConversationEventRecord {
+  id: number
+  utteranceId: string | null
+  event: string
+  value: string | null
+  occurredAt: string
+}
+
+export interface RoundLatency {
+  utteranceId: string
+  inputType: 'voice' | 'text' | 'welcome' | 'unknown'
+  turnIds: number[]
+  status: 'in_progress' | 'completed' | 'interrupted' | 'error' | 'ended'
+  baseline: { event: string; occurredAt: string } | null
+  metrics: {
+    stage: string
+    durationMs: number | null
+    cumulativeMs: number | null
+    state: 'measured' | 'pending' | 'not_applicable' | 'not_collected'
+  }[]
+}
+
+export interface ConversationDetail extends Conversation {
+  turns: ConversationTurnRecord[]
+  events: ConversationEventRecord[]
+  rounds: RoundLatency[]
+}
+
 let csrfToken = ''
 
 export function setCsrfToken(token: string) {

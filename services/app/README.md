@@ -19,6 +19,7 @@
 | `pipeline/input_pipeline.py` | 麦克风 PCM→ASR/VAD 事件流 |
 | `pipeline/reply_pipeline.py` | LLM→分句→TTS→会话级持续 render 发言流 |
 | `pipeline/render_relay.py` | 持续 render 连接、媒体转发和代际切换 |
+| `pipeline/telemetry.py` / `admin/latency.py` | 事件发生时的单调计时、按轮关联与首输出延迟聚合 |
 | `pipeline/runtime.py` / `state.py` | 会话运行时状态与状态消息推送 |
 | `clients/` | ASR/render 全双工 WebSocket、LLM/TTS HTTP 流客户端 + abort；render 按形象后端路由 |
 | `api/ws.py` | `/ws/control` + `POST /api/webrtc/offer/{sid}` |
@@ -27,7 +28,7 @@
 
 ## 待实现
 
-`rag/`、`telemetry.py`。各模型服务需要按
+`rag/`、浏览器实际首播及端到端遥测。各模型服务需要按
 [`shared/schemas/inference-http-protocol.md`](../../shared/schemas/inference-http-protocol.md)
 实现推理端；app 侧接入与 mock 测试已经完成。
 
@@ -53,6 +54,12 @@ uv run python -c "from argon2 import PasswordHasher; print(PasswordHasher().hash
 开发环境另行执行 `cd web && pnpm dev:admin`，然后访问
 <http://localhost:5274/admin/>。`5273` 是对话客户端端口。生产先执行
 `pnpm --filter admin build`，再通过 app 同源地址的 `/admin/` 访问。
+已有数据库升级到逐轮延迟版本时，先执行 `uv run alembic upgrade head`，再重启 app。
+迁移只增加可空计时字段，保留历史文本和事件；旧记录不回填耗时。
+若升级后 `/api/admin/overview` 或会话详情报 500，且日志显示
+`no such column: admin_conversation_events.elapsed_ms`，说明数据库仍未迁移。
+在 app 的相同环境和数据库配置下执行上述迁移；`--reload` 和启动时的建表不会更新已有表。
+
 SQLite 与上传资产默认写入 `services/app/data/`，仅用于本地开发。生产必须通过
 `DH_ADMIN_DATABASE_URL` 和 `DH_ADMIN_ASSET_DIR` 改为仓库外持久化路径，避免代码同步、回滚或
 `rsync --delete` 覆盖业务数据。使用 rsync 部署仓库时传入根目录下的排除文件：
