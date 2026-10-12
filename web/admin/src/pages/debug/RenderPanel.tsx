@@ -8,9 +8,10 @@ import {
   type VideoRendererStats,
 } from '@dh/shared/media'
 import { api, type Page, type ResourceItem } from '@/api'
-import { Button, Card, Notice, Status } from '@/components/ui'
+import { Button, Card, Notice, Select, Status } from '@/components/ui'
 import type { DebugEvent } from '@/sse'
 import { MetricList } from './MetricList'
+import { DebugResourceSelect } from './DebugResourceSelect'
 import { DebugEmpty, PanelCard, RunBadge, runPhase } from './PanelCard'
 import { base64ToBytes } from './pcm'
 import { useDebugRun } from './useDebugRun'
@@ -21,6 +22,11 @@ interface RenderState {
 }
 
 const INITIAL: RenderState = { meta: null, counters: null }
+
+const SOURCES = [
+  { value: 'tts', label: 'TTS 驱动（端到端）' },
+  { value: 'silence', label: '静音驱动（纯渲染）' },
+] as const
 
 const SPECS = [
   { key: 'render.session_ready', label: '建流握手' },
@@ -165,21 +171,11 @@ export function RenderPanel() {
         <div className="debug-form">
           <label>
             形象
-            <select value={avatarId} onChange={(e) => setAvatarId(e.target.value)}>
-              <option value="">请选择形象</option>
-              {(avatars.data ?? []).map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} · {item.renderBackend ?? 'musetalk'}
-                </option>
-              ))}
-            </select>
+            <DebugResourceSelect kind="avatar" value={avatarId} query={avatars} onValueChange={setAvatarId} />
           </label>
           <label>
             驱动方式
-            <select value={source} onChange={(e) => setSource(e.target.value as 'tts' | 'silence')}>
-              <option value="tts">TTS 驱动（端到端）</option>
-              <option value="silence">静音驱动（纯渲染）</option>
-            </select>
+            <Select label="驱动方式" value={source} options={SOURCES} onValueChange={setSource} />
           </label>
           {source === 'tts' ? (
             <>
@@ -189,14 +185,7 @@ export function RenderPanel() {
               </label>
               <label>
                 音色
-                <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
-                  <option value="">请选择音色</option>
-                  {(voices.data ?? []).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} · {item.id}
-                    </option>
-                  ))}
-                </select>
+                <DebugResourceSelect kind="voice" value={voiceId} query={voices} onValueChange={setVoiceId} />
               </label>
             </>
           ) : (

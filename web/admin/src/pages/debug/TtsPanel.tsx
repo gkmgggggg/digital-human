@@ -6,6 +6,7 @@ import { api, type Page, type ResourceItem } from '@/api'
 import { Button } from '@/components/ui'
 import type { DebugEvent } from '@/sse'
 import { MetricList } from './MetricList'
+import { DebugResourceSelect } from './DebugResourceSelect'
 import { DebugEmpty, PanelCard, RunBadge, runPhase } from './PanelCard'
 import { base64ToBytes, pcmToWavBlob } from './pcm'
 import { useDebugRun } from './useDebugRun'
@@ -116,14 +117,7 @@ export function TtsPanel() {
           </label>
           <label>
             音色
-            <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
-              <option value="">请选择音色</option>
-              {(voices.data ?? []).map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} · {item.id}
-                </option>
-              ))}
-            </select>
+            <DebugResourceSelect kind="voice" value={voiceId} query={voices} onValueChange={setVoiceId} />
           </label>
           <div className="debug-actions">
             <Button onClick={submit} disabled={running || !text.trim() || !voiceId}>
